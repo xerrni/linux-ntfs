@@ -21,6 +21,7 @@ hole_fill_stale fail
 keep_size_short_write fail
 killed_short_write pass
 killed_write_mmap fail
+mkwrite_past_init fail
 ntfs_compressed_dir fail
 ntfs_compressed_frag_write fail
 ntfs_compressed_stages fail

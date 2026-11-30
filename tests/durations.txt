@@ -25,3 +25,4 @@ killed_short_write 2
 slab_cache_names 2
 fstests_batch 80
 fsx_parallel 71
+mkwrite_past_init 40
