@@ -25,6 +25,9 @@ for f in failslab fail_page_alloc; do
 	echo 1 > /sys/kernel/debug/$f/verbose	# the stack trace says where it hit
 done
 echo 0 > /sys/kernel/debug/fail_page_alloc/min-order
+# page cache folios are GFP_HIGHUSER_MOVABLE, which fail_page_alloc skips
+# by default
+echo N > /sys/kernel/debug/fail_page_alloc/ignore-gfp-highmem
 IMG=/mnt/tailzero.img
 for cs in $CLUSTERS; do
 	tag="tail zero failure c$cs"
