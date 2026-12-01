@@ -1,4 +1,4 @@
-From d276e0a9f0987b95e5a1205b9e9dc9bf30a31e8c Mon Sep 17 00:00:00 2001
+From aaf1ce7b6cd887304836a99cc3caf339f55b21f2 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Tue, 24 Nov 2026 00:50:18 +0100
 Subject: [PATCH 01/11] iomap: punch out a run of clean blocks in one call
@@ -59,7 +59,7 @@ index 25915c0f5e..b6dd56f1bd 100644
 2.56.1
 
 
-From 9ab3972714bcb753d483ad695a77cbec2f1bd586 Mon Sep 17 00:00:00 2001
+From b5daff7a2cd4e926438107d148d095c96324da58 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Tue, 24 Nov 2026 14:03:17 +0100
 Subject: [PATCH 02/11] iomap: add a helper to mark a range of a folio dirty
@@ -151,7 +151,7 @@ index 78a1b7603a..f80da4d8ff 100644
 2.56.1
 
 
-From 7bf2fc7e71737232a2caee6f61e1cfec49e314ba Mon Sep 17 00:00:00 2001
+From 4fd8fcc4de7cb5791e6aedbfc262100eaa725104 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 11:52:39 +0100
 Subject: [PATCH 03/11] ntfs: release delalloc reservations cut off by truncate
@@ -241,7 +241,7 @@ index c192333be8..3f19fd2ec7 100644
 2.56.1
 
 
-From ae22c4415fe92388cd338339af78e3324781bbe3 Mon Sep 17 00:00:00 2001
+From 34e1088da1c8011f46e02240594f248686bde98f Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 11:52:44 +0100
 Subject: [PATCH 04/11] ntfs: do not consume delalloc reservations when filling
@@ -299,7 +299,7 @@ index 3f19fd2ec7..31ee811458 100644
 2.56.1
 
 
-From fe3bd4b8539cf55eeff73e74d02c9289f8e86a68 Mon Sep 17 00:00:00 2001
+From f43ec5f286f50e27e4f151691f2e94471d16cdd8 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 15:50:20 +0100
 Subject: [PATCH 05/11] ntfs: keep delalloc reservations when a cluster
@@ -444,7 +444,7 @@ index 7e00016f42..2fbc24e4c6 100644
 2.56.1
 
 
-From d2620744c9f378d978cb685065fe5bea94798eb2 Mon Sep 17 00:00:00 2001
+From cddeecaafba9a49d4e158b50b9b23e5054842f99 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 12:02:51 +0100
 Subject: [PATCH 06/11] ntfs: release the delalloc reservations of an evicted
@@ -551,7 +551,7 @@ index 3aac1d7d31..651427c31f 100644
 2.56.1
 
 
-From b0fc61f3f276946932202b92fcdd520b044867f0 Mon Sep 17 00:00:00 2001
+From 000bebc29507e6759d3c3e6b05eadf94d5a8abcb Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 12:04:35 +0100
 Subject: [PATCH 07/11] ntfs: do not shift the cluster number of a delalloc run
@@ -647,7 +647,7 @@ index 76ba6ab72b..1e87db35ce 100644
 2.56.1
 
 
-From a94988bf254d1fe7d925f8be46fffc572c036201 Mon Sep 17 00:00:00 2001
+From 64de9ad22405394ad5f0703981475b7a9f334b77 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 12:07:40 +0100
 Subject: [PATCH 08/11] ntfs: punch out the delalloc reservation of a failed
@@ -883,7 +883,7 @@ index ce916707f6..1909824c30 100644
 2.56.1
 
 
-From 2a84810d18ee5ea996c6688392135f804b4a6e9f Mon Sep 17 00:00:00 2001
+From 3641af625ee7f92005f523c863d763c35d7eada7 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 13:41:40 +0100
 Subject: [PATCH 09/11] ntfs: zero new delalloc clusters even when writeback
@@ -1132,7 +1132,7 @@ index 1909824c30..fd94d4b34f 100644
 2.56.1
 
 
-From 27289bb9681bc0de4b63c516b4534ab199ec6f51 Mon Sep 17 00:00:00 2001
+From afb7397c6eb6e4b5a303a2b0a80c5086cfc49ed9 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 13:52:39 +0100
 Subject: [PATCH 10/11] ntfs: zero the rest of a new cluster after a short
@@ -1170,8 +1170,9 @@ clean, so the punch still releases the clusters the write did not reach.
 When the writer has a fatal signal pending, iomap_zero_range() refuses
 to run in its context (-EINTR), so the zeroing goes through
 ntfs_zero_range_unkillable(), which the short write fix added to file.c
-for the same case and which zeroes from a worker then; it is no longer
-static.
+for the same case and which zeroes from a worker then.  It is no longer
+static, and it now checks with lockdep that its caller holds the
+invalidate lock, as both callers do.
 
 If the zeroing fails, the write still returns the bytes it copied, so
 the error is also recorded in the mapping with mapping_set_error(), and
@@ -1181,16 +1182,16 @@ Fixes: b041ca562526 ("ntfs: update iomap and address space operations")
 Cc: stable@vger.kernel.org
 Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
- fs/ntfs/file.c  |  3 +-
- fs/ntfs/iomap.c | 96 +++++++++++++++++++++++++++++++++++++++++++++++++
+ fs/ntfs/file.c  |  5 +--
+ fs/ntfs/iomap.c | 95 +++++++++++++++++++++++++++++++++++++++++++++++++
  fs/ntfs/iomap.h |  1 +
- 3 files changed, 98 insertions(+), 2 deletions(-)
+ 3 files changed, 99 insertions(+), 2 deletions(-)
 
 diff --git a/fs/ntfs/file.c b/fs/ntfs/file.c
-index 31ff35176e..2f59b5f941 100644
+index 31ff35176e..3363f0abdd 100644
 --- a/fs/ntfs/file.c
 +++ b/fs/ntfs/file.c
-@@ -901,8 +901,7 @@ static void ntfs_zero_workfn(struct work_struct *work)
+@@ -901,12 +901,13 @@ static void ntfs_zero_workfn(struct work_struct *work)
   * still be zeroed: zero from a worker then, which has no signal to see.  The
   * caller holds the invalidate lock, which keeps page faults out meanwhile.
   */
@@ -1200,19 +1201,17 @@ index 31ff35176e..2f59b5f941 100644
  {
  	struct ntfs_zero_work zw = { .inode = inode, .pos = pos, .len = len };
  	int err;
+ 
++	lockdep_assert_held_write(&inode->i_mapping->invalidate_lock);
++
+ 	if (!fatal_signal_pending(current)) {
+ 		err = iomap_zero_range(inode, pos, len, NULL,
+ 				       ntfs_seek_iomap_next,
 diff --git a/fs/ntfs/iomap.c b/fs/ntfs/iomap.c
-index fd94d4b34f..5353f9d489 100644
+index fd94d4b34f..2ee08fa738 100644
 --- a/fs/ntfs/iomap.c
 +++ b/fs/ntfs/iomap.c
-@@ -5,6 +5,7 @@
-  * Copyright (c) 2025 LG Electronics Co., Ltd.
-  */
- 
-+#include <linux/workqueue.h>
- #include <linux/writeback.h>
- 
- #include "attrib.h"
-@@ -12,6 +13,9 @@
+@@ -12,6 +12,9 @@
  #include "ntfs.h"
  #include "iomap.h"
  
@@ -1222,7 +1221,7 @@ index fd94d4b34f..5353f9d489 100644
  static void ntfs_iomap_put_folio_non_resident(struct inode *inode, loff_t pos,
  					      unsigned int len, struct folio *folio)
  {
-@@ -481,6 +485,9 @@ static int ntfs_write_simple_iomap_begin_non_resident(struct inode *inode, loff_
+@@ -481,6 +484,9 @@ static int ntfs_write_simple_iomap_begin_non_resident(struct inode *inode, loff_
  		if (lcn <= LCN_HOLE) {
  			loff_t end = offset + length;
  
@@ -1232,7 +1231,7 @@ index fd94d4b34f..5353f9d489 100644
  			if (vcn_ofs || ((vol->cluster_size > iomap->length) &&
  					end < ni->initialized_size)) {
  				loff_t z_start, z_end;
-@@ -800,11 +807,100 @@ static void __ntfs_write_delalloc_release(struct inode *inode, loff_t pos,
+@@ -800,11 +806,100 @@ static void __ntfs_write_delalloc_release(struct inode *inode, loff_t pos,
  				     ntfs_write_delalloc_punch);
  }
  
@@ -1347,7 +1346,7 @@ index fec8b907c4..25f50744fd 100644
 2.56.1
 
 
-From 92fde60e494b814c34916c1f7446652202d4b09f Mon Sep 17 00:00:00 2001
+From 9a6b78a69289781d061f05fc351f7c9df9af4f39 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Tue, 24 Nov 2026 00:50:19 +0100
 Subject: [PATCH 11/11] ntfs: revalidate a buffered write's mapping after its
@@ -1432,10 +1431,10 @@ index 8c1929bebe..9ccaf55682 100644
  	__le32 reparse_flags;
  	char *target;
 diff --git a/fs/ntfs/iomap.c b/fs/ntfs/iomap.c
-index 5353f9d489..4f91952d9b 100644
+index 2ee08fa738..a5727968fa 100644
 --- a/fs/ntfs/iomap.c
 +++ b/fs/ntfs/iomap.c
-@@ -80,8 +80,55 @@ static void ntfs_iomap_put_folio(struct inode *inode, loff_t pos,
+@@ -79,8 +79,55 @@ static void ntfs_iomap_put_folio(struct inode *inode, loff_t pos,
  	folio_put(folio);
  }
  
@@ -1491,7 +1490,7 @@ index 5353f9d489..4f91952d9b 100644
  };
  
  static int ntfs_read_iomap_begin_resident(struct inode *inode, loff_t offset, loff_t length,
-@@ -469,6 +516,7 @@ static int ntfs_write_simple_iomap_begin_non_resident(struct inode *inode, loff_
+@@ -468,6 +515,7 @@ static int ntfs_write_simple_iomap_begin_non_resident(struct inode *inode, loff_
  			ni->runlist.count = new_rl_count;
  			ni->i_dealloc_clusters += max_clu_count;
  		}
