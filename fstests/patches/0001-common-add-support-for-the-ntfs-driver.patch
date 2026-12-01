@@ -1,25 +1,25 @@
-From 8cd9007b9708402e934430552ce56cfddbddc63d Mon Sep 17 00:00:00 2001
+From c3ac2950c154db32872c126637e26fd3b9b0b5d4 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 25 Nov 2026 00:13:30 +0100
 Subject: [PATCH 1/4] common: add support for the ntfs driver
 
-Volumes for the ntfs driver (fs/ntfs) are made and checked with mkfs.ntfs
-and fsck.ntfs from ntfsprogs-plus, but FSTYP=ntfs only gets the generic
-fallbacks today. mkfs.ntfs zeroes the whole device unless it is given
---quick and refuses a device that is not a partition unless it is given
---force, _scratch_mkfs_sized and _scratch_mkfs_blocksized skip every test
-that calls them, and the tests that require metadata journaling run
-although the driver only checks and empties $LogFile at mount and never
-logs a change. Call mkfs.ntfs directly with --quick and --force and filter
-its warnings about the device geometry, pass the size to mkfs.ntfs in
-sectors of the size -s gives, or else of the device's, and the block size
-as the cluster size unless MKFS_OPTIONS sets one (mkfs.ntfs refuses a
-second -c), check that mkfs.ntfs and fsck.ntfs are installed, and list ntfs
-among the filesystems without metadata journaling.
-Pass -i in _mount() when FSTYP, or the base filesystem under overlayfs,
-is ntfs, so that every mount and remount uses the kernel driver and never
-a mount.ntfs helper, whatever the mount options are.
-The check keeps the generic "fsck -t ntfs -n" path, which runs ntfsck.
+Add fstests support for the kernel ntfs driver (fs/ntfs), using
+mkfs.ntfs and fsck.ntfs from ntfsprogs-plus. Check that both tools
+exist when the filesystem is set up, wire up NTFS_MOUNT_OPTIONS, and
+keep the generic "fsck -t ntfs -n" check path.
+
+Call mkfs.ntfs with --quick to skip zeroing the whole device and with
+--force to format a device that is not a partition, and filter its
+warnings about such a device in _scratch_mkfs. Implement
+_try_scratch_mkfs_sized and _scratch_mkfs_blocksized, passing the size
+in sectors and never passing a second -c, which mkfs.ntfs rejects.
+
+List ntfs as lacking metadata journaling. The driver only checks and
+empties $LogFile at mount and never logs a change.
+
+Pass -i in _mount() when FSTYP or OVL_BASE_FSTYP is ntfs. This keeps
+every mount and remount on the kernel driver instead of handing off to
+a mount.ntfs helper if one is installed.
 
 Reviewed-by: Baolin Liu <liubaolin@kylinos.cn>
 Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
