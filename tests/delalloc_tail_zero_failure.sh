@@ -7,14 +7,15 @@
 # failure and set the volume's error flag, which ntfs_file_fsync() does not
 # look at, so fsync() returned 0 although the rest of the cluster may read
 # back old disk contents.
-# For each of $CLUSTERS larger than a page (with smaller clusters the write
-# stops at a cluster boundary and leaves nothing to zero): a file with a hole, then pwrite() of 2.5 clusters into the
-# hole from a buffer whose readable part ends 5096 bytes in, with
+# For each of $CLUSTERS: a file with a hole, then pwrite() of 2.5 clusters
+# into the hole from a buffer whose readable part ends 5096 bytes in, with
 # /proc/thread-self/fail-nth set to 1, 2, 3, ... until the write no longer
 # reaches the injected failure.  An attempt whose injected failure has
 # iomap_zero_range() under ntfs_write_iomap_end() in its stack trace hit
-# the zeroing; its write must return 4096 and the next fsync() must
-# fail.  At least one attempt must hit it.  Then ntfsck -n.
+# the zeroing; its write must return 5096 and the next fsync() must fail.
+# With clusters larger than a page at least one attempt must hit it.  With
+# smaller ones the rest of the cluster lies in the folio the copy stopped
+# in, so the zeroing may allocate nothing that can fail.  Then ntfsck -n.
 # Needs CONFIG_FAULT_INJECTION, FAILSLAB, FAIL_PAGE_ALLOC and
 # FAULT_INJECTION_DEBUG_FS (the "debug" flavour of build_kernel.sh).
 . "$HARNESS/guest_lib.sh"
@@ -22,7 +23,7 @@ mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
 mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
 for f in failslab fail_page_alloc; do
 	echo N > /sys/kernel/debug/$f/ignore-gfp-wait
-	echo 1 > /sys/kernel/debug/$f/verbose	# the stack trace says where it hit
+	echo 2 > /sys/kernel/debug/$f/verbose	# 2: with the stack trace
 done
 echo 0 > /sys/kernel/debug/fail_page_alloc/min-order
 # page cache folios are GFP_HIGHUSER_MOVABLE, which fail_page_alloc skips
@@ -31,10 +32,6 @@ echo N > /sys/kernel/debug/fail_page_alloc/ignore-gfp-highmem
 IMG=/mnt/tailzero.img
 for cs in $CLUSTERS; do
 	tag="tail zero failure c$cs"
-	if [ "$cs" -le 4096 ]; then
-		echo "skip: $tag: the cluster is not larger than a page"
-		continue
-	fi
 	mark "$tag"
 	rm -f $IMG; truncate -s 64M $IMG
 	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
@@ -45,7 +42,7 @@ path, cs = sys.argv[1], int(sys.argv[2])
 size = 16 * cs
 off = 4 * cs
 length = 2 * cs + cs // 2
-copy = 4096 + 1000	# iomap keeps whole pages only: the write returns 4096
+copy = 4096 + 1000
 libc = ctypes.CDLL(None, use_errno=True)
 libc.pwrite.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_long]
 libc.pwrite.restype = ctypes.c_ssize_t
@@ -116,17 +113,18 @@ for n in range(1, 2000):
     print(f"fail-nth {n}: the zeroing failed, pwrite returned {r}"
           f"{' (' + errno.errorcode.get(e, str(e)) + ')' if e else ''},"
           f" fsync returned {errno.errorcode.get(err, err) if err else 0}")
-    if r != 4096:
-        print(f"FAIL: fail-nth {n}: pwrite returned {r}, want 4096")
+    if r != copy:
+        print(f"FAIL: fail-nth {n}: pwrite returned {r}, want {copy}")
         bad += 1
     if not err:
         print(f"FAIL: fail-nth {n}: fsync() did not report the failed zeroing")
         bad += 1
 print(f"{n - 1} fault sites in the write, {hits} of them in the zeroing")
 os.close(fd)
-if not hits:
+need = cs > mmap.PAGESIZE
+if need and not hits:
     print("FAIL: no injected failure reached iomap_zero_range() under ntfs_write_iomap_end()")
-sys.exit(1 if bad or not hits else 0)
+sys.exit(1 if bad or (need and not hits) else 0)
 PY
 	umount "$M"
 	run_ntfsck $IMG "tailzero-c$cs"
