@@ -11,6 +11,7 @@ delalloc_alloc_failure fail
 delalloc_failed_write fail
 delalloc_partial_fail fail
 delalloc_st_blocks fail
+delalloc_tail_zero_failure fail
 delalloc_zero_race fail
 # fstests_batch: generic/816, 817 and 818 fail in every section, except 818
 # with 512 byte clusters, which passes once 818 stops reading a ret that

@@ -8,6 +8,7 @@ delalloc_zero_race 123
 sparse_cu_rw 121
 ntfs_compressed_frag_write 55
 delalloc_alloc_failure 34
+delalloc_tail_zero_failure 14
 delalloc_partial_fail 16
 delalloc_failed_write 13
 sparse_cu_read 12
