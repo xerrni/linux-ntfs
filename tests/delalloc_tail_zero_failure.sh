@@ -8,11 +8,12 @@
 # look at, so fsync() returned 0 although the rest of the cluster may read
 # back old disk contents.
 # For each of $CLUSTERS: a file with a hole, then pwrite() of 2.5 clusters
-# into the hole from a buffer whose readable part ends 5096 bytes in, with
-# /proc/thread-self/fail-nth set to 1, 2, 3, ... until the write no longer
-# reaches the injected failure.  An attempt whose injected failure has
-# iomap_zero_range() under ntfs_write_iomap_end() in its stack trace hit
-# the zeroing; its write must return 5096 and the next fsync() must fail.
+# (at least 16 KiB) into the hole from a buffer whose readable part ends
+# 5096 bytes in, with /proc/thread-self/fail-nth set to 1, 2, 3, ... until
+# the write no longer reaches the injected failure.  An attempt failed the
+# zeroing when its injected failure has iomap_zero_range() under
+# ntfs_write_iomap_end() in its stack trace and ntfs logged "Failed to
+# zero"; its write must return 5096 and the next fsync() must fail.
 # With clusters larger than a page at least one attempt must hit it.  With
 # smaller ones the rest of the cluster lies in the folio the copy stopped
 # in, so the zeroing may allocate nothing that can fail.  Then ntfsck -n.
@@ -37,11 +38,11 @@ for cs in $CLUSTERS; do
 	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
 	mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount"; continue; }
 	if python3 - "$M"/f "$cs" <<'PY'; then echo "PASS: $tag"; else fail "$tag"; fi
-import ctypes, errno, mmap, os, sys
+import ctypes, errno, mmap, os, sys, time
 path, cs = sys.argv[1], int(sys.argv[2])
 size = 16 * cs
 off = 4 * cs
-length = 2 * cs + cs // 2
+length = max(2 * cs + cs // 2, 16384)	# longer than COPY
 copy = 4096 + 1000
 libc = ctypes.CDLL(None, use_errno=True)
 libc.pwrite.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_long]
@@ -107,6 +108,11 @@ for n in range(1, 2000):
     trace = log[i:] if i >= 0 else ""
     # only the zeroing calls iomap_zero_range() under ->iomap_end()
     if "ntfs_write_iomap_end" not in trace or "iomap_zero_range" not in trace:
+        continue
+    # ntfs logs at most 10 errors in 5 s from one place: keep under that
+    time.sleep(0.6)
+    if "Failed to zero [" not in log:	# iomap got over the failure
+        print(f"fail-nth {n}: the zeroing recovered from the failure")
         continue
     hits += 1
     err = fsync_err(fd)
