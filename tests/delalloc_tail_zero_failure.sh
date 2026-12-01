@@ -104,13 +104,15 @@ for n in range(1, 2000):
     if left:	# n is past the last fault site of the write
         break
     log = kmsg_new()
+    # ntfs_error() lets through 10 messages in 5 s for all of ntfs; other
+    # fault sites log errors too, so wait long enough for the "Failed to
+    # zero" of a later attempt not to be dropped
+    time.sleep(0.6 * log.count("ntfs: "))
     i = log.find("FAULT_INJECTION: forcing a failure")
     trace = log[i:] if i >= 0 else ""
     # only the zeroing calls iomap_zero_range() under ->iomap_end()
     if "ntfs_write_iomap_end" not in trace or "iomap_zero_range" not in trace:
         continue
-    # ntfs logs at most 10 errors in 5 s from one place: keep under that
-    time.sleep(0.6)
     if "Failed to zero [" not in log:	# iomap got over the failure
         print(f"fail-nth {n}: the zeroing recovered from the failure")
         continue
