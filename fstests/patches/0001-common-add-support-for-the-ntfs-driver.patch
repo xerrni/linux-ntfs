@@ -1,4 +1,4 @@
-From ca0e2bb865c4e2abbf387e1ec3fc5b1f68cf7177 Mon Sep 17 00:00:00 2001
+From 8cd9007b9708402e934430552ce56cfddbddc63d Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 25 Nov 2026 00:13:30 +0100
 Subject: [PATCH 1/4] common: add support for the ntfs driver
@@ -24,9 +24,9 @@ The check keeps the generic "fsck -t ntfs -n" path, which runs ntfsck.
 Reviewed-by: Baolin Liu <liubaolin@kylinos.cn>
 Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
- common/config |  9 +++++++++
- common/rc     | 52 ++++++++++++++++++++++++++++++++++++++++++++++++---
- 2 files changed, 58 insertions(+), 3 deletions(-)
+ common/config |  9 ++++++++
+ common/rc     | 58 ++++++++++++++++++++++++++++++++++++++++++++++++---
+ 2 files changed, 64 insertions(+), 3 deletions(-)
 
 diff --git a/common/config b/common/config
 index 69e5d833..8d5c7178 100644
@@ -63,10 +63,10 @@ index 69e5d833..8d5c7178 100644
  		[ "$UBIUPDATEVOL_PROG" = "" ] && _fatal "ubiupdatevol not found"
  		. ./common/ubifs
 diff --git a/common/rc b/common/rc
-index 750a8d83..891ca779 100644
+index 750a8d83..2e5272e1 100644
 --- a/common/rc
 +++ b/common/rc
-@@ -310,10 +310,16 @@ _has_dmesg_since_option()
+@@ -310,10 +310,17 @@ _has_dmesg_since_option()
  
  _mount()
  {
@@ -81,11 +81,12 @@ index 750a8d83..891ca779 100644
  	ret=$?
  	if [ "$ret" -ne 0 ]; then
 -		echo "\"$MOUNT_PROG $*\" failed at $(date)" >> "$seqres.mountfail?"
-+		echo "\"$MOUNT_PROG ${opts[*]} $*\" failed at $(date)" >> "$seqres.mountfail?"
++		echo "\"$MOUNT_PROG ${opts[*]} $*\" failed at $(date)" \
++			>> "$seqres.mountfail?"
  		if _has_dmesg_since_option; then
  			dmesg --since '30s ago' >> "$seqres.mountfail?"
  		else
-@@ -904,6 +910,10 @@ _test_mkfs()
+@@ -904,6 +911,10 @@ _test_mkfs()
      btrfs)
          $MKFS_BTRFS_PROG $MKFS_OPTIONS $* $TEST_DEV > /dev/null
  	;;
@@ -96,7 +97,7 @@ index 750a8d83..891ca779 100644
      ext2|ext3|ext4)
  	$MKFS_PROG -t $FSTYP -- -F $MKFS_OPTIONS $* $TEST_DEV
  	;;
-@@ -953,6 +963,10 @@ _try_mkfs_dev()
+@@ -953,6 +964,10 @@ _try_mkfs_dev()
      btrfs)
          $MKFS_BTRFS_PROG $MKFS_OPTIONS $*
  	;;
@@ -107,7 +108,7 @@ index 750a8d83..891ca779 100644
      ext2|ext3|ext4)
  	$MKFS_PROG -t $FSTYP -- -F $MKFS_OPTIONS $*
  	;;
-@@ -1069,6 +1083,15 @@ _scratch_mkfs()
+@@ -1069,6 +1084,16 @@ _scratch_mkfs()
  		mkfs_cmd="$MKFS_BCACHEFS_PROG"
  		mkfs_filter="cat"
  		;;
@@ -116,44 +117,49 @@ index 750a8d83..891ca779 100644
 +		# device that is not a partition; drop the warnings about that
 +		# and about the boot geometry of such a device
 +		mkfs_cmd="$MKFS_NTFS_PROG --quick --force"
-+		mkfs_filter="grep -v -e \"is entire device\" -e \"forced anyway\""
++		mkfs_filter="grep -v -e \"is entire device\""
++		mkfs_filter+=" -e \"forced anyway\""
 +		mkfs_filter+=" -e \"could not be obtained automatically\""
 +		mkfs_filter+=" -e \"boot from\""
 +		;;
  	*)
  		mkfs_cmd="yes | $MKFS_PROG -t $FSTYP --"
  		mkfs_filter="cat"
-@@ -1313,6 +1336,9 @@ _try_scratch_mkfs_sized()
+@@ -1313,6 +1338,10 @@ _try_scratch_mkfs_sized()
  		# If no block size is given by local.confg or parameter, blocksize_opt is empty.
  		# Let MKFS_BCACHEFS_PROG decide block size on its own.
  		;;
 +	ntfs)
-+		def_blksz=$(echo "$MKFS_OPTIONS" | sed -rn 's/(.* )?(-c|--cluster-size)[ =]?([0-9]+).*/\3/p')
++		def_blksz=$(echo "$MKFS_OPTIONS" | sed -rn \
++			's/(.* )?(-c|--cluster-size)[ =]?([0-9]+).*/\3/p')
 +		;;
  	esac
  
  	[ -n "$def_blksz" ] && blocksize=$def_blksz
-@@ -1425,6 +1451,19 @@ _try_scratch_mkfs_sized()
+@@ -1425,6 +1454,22 @@ _try_scratch_mkfs_sized()
  	bcachefs)
  		$MKFS_BCACHEFS_PROG $MKFS_OPTIONS --fs_size=$fssize $blocksize_opt "$@" $SCRATCH_DEV
  		;;
 +	ntfs)
 +		# mkfs.ntfs refuses a second -c, and takes the size after the
-+		# device, in sectors of the size -s gives or else of the device's
++		# device, in sectors of the -s size or else of the device's
 +		local cluster_opt=(-c "$blocksize")
 +		local sector_size
 +
-+		sector_size=$(echo "$MKFS_OPTIONS" | sed -rn 's/(.* )?(-s|--sector-size)[ =]?([0-9]+).*/\3/p')
-+		[ -n "$sector_size" ] || sector_size=$(blockdev --getss "$SCRATCH_DEV")
++		sector_size=$(echo "$MKFS_OPTIONS" | sed -rn \
++			's/(.* )?(-s|--sector-size)[ =]?([0-9]+).*/\3/p')
++		[ -n "$sector_size" ] || \
++			sector_size=$(blockdev --getss "$SCRATCH_DEV")
 +		[ -n "$def_blksz" ] && cluster_opt=()
 +		# shellcheck disable=SC2086 # MKFS_OPTIONS holds several options
-+		$MKFS_NTFS_PROG --quick --force $MKFS_OPTIONS "${cluster_opt[@]}" "$@" \
-+			"$SCRATCH_DEV" $((fssize / sector_size))
++		$MKFS_NTFS_PROG --quick --force $MKFS_OPTIONS \
++			"${cluster_opt[@]}" "$@" "$SCRATCH_DEV" \
++			$((fssize / sector_size))
 +		;;
  	*)
  		_notrun "Filesystem $FSTYP not supported in _scratch_mkfs_sized"
  		;;
-@@ -1517,6 +1556,13 @@ _scratch_mkfs_blocksized()
+@@ -1517,6 +1562,13 @@ _scratch_mkfs_blocksized()
  	udf)
  		_scratch_mkfs -b $blocksize
  		;;
@@ -167,7 +173,7 @@ index 750a8d83..891ca779 100644
  	*)
  		_notrun "Filesystem $FSTYP not supported in _scratch_mkfs_blocksized"
  		;;
-@@ -4386,7 +4432,7 @@ _has_metadata_journaling()
+@@ -4386,7 +4438,7 @@ _has_metadata_journaling()
  	fi
  
  	case "$FSTYP" in
