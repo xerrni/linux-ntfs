@@ -1,30 +1,33 @@
-From 3ea33d9f579809689bdceb65c19e29d8f35a387c Mon Sep 17 00:00:00 2001
+From 46be8866f6a9b7fd826776d88327ad1dcefb0aff Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 25 Nov 2026 00:13:31 +0100
 Subject: [PATCH 4/4] generic: test a short copy into a hole of reused blocks
 
-When a buffered write into a hole stops part way through a block because
-its source buffer runs into an unreadable page, only the bytes copied
-are dirty. A filesystem that allocates in units larger than the blocks
-it tracks as dirty, as ntfs does, has to zero the rest of the
-allocation, or reads return what the reused clusters held before. On
-ntfs the rest of the cluster read back the old file contents after an
-fsync and a remount, with 4 KiB and with 64 KiB clusters; the fix is
-"ntfs: zero the rest of a new cluster after a short buffered write" from
-the ntfs delayed allocation series, not merged yet. Fill a 512 MiB
-filesystem with data, so that the blocks the hole gets held data before,
-free the blocks of a filled file by truncating it to zero and back,
-write its last byte, write two and a half blocks into the hole from a
-buffer whose readable part ends in the first, second or third block, and
-compare the file with the expected contents after a remount. The write
-has to return a count between one and the readable length. Each fill
-pass has to run out of space and fail in no other way, and each sync has
-to succeed, or some blocks may never have held data. The test does not
-run when the scratch filesystem is mounted with online discard, which
-may zero the freed blocks; it reads the options in effect, as some
-filesystems turn discard on by default.
+When a buffered write into a hole stops part way through a block
+because the source buffer hits an unreadable page, only the copied
+bytes are dirty. A filesystem that allocates in units larger than the
+blocks it tracks as dirty must zero the rest of the allocation, or the
+reused blocks expose old data.
 
-Link: https://lore.kernel.org/all/20261124-b4-ntfs-delalloc-fixes-v2-0-f394c800ec03@proton.me/
+On ntfs the rest of the cluster read back old file contents after an
+fsync and a remount, with 4 KiB and with 64 KiB clusters. The fix is
+"ntfs: zero the rest of a new cluster after a short buffered write"
+from the ntfs delayed allocation series, still under review.
+
+Add a test that fills a 512 MiB filesystem with data, frees the blocks
+of a file by truncating it to zero and back, and writes two and a half
+blocks into the hole from a buffer whose readable part ends in the
+first, second or third block. After an fsync and a remount it compares
+the file with the expected data and zeroes.
+
+A fill pass that does not run out of space or fails in another way,
+or a sync that fails, fails the test, as some blocks may then never
+have held data. The test does not run when online discard is on, as
+discard may zero the freed blocks. It reads the options the filesystem
+is mounted with, as some filesystems turn discard on by default.
+
+Link: https://lore.kernel.org/all/20261130-b4-ntfs-delalloc-fixes-v3-0-874d34a6f1fe@proton.me/
+Reviewed-by: Baolin Liu <liubaolin@kylinos.cn>
 Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
  tests/generic/818     | 117 ++++++++++++++++++++++++++++++++++++++++++

@@ -1,25 +1,26 @@
-From c116c92429629ac3d2fe7af8c1de852f1869ff97 Mon Sep 17 00:00:00 2001
+From 0f24730eba1657b2073b6d077cf4408efb08dd05 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 25 Nov 2026 00:13:30 +0100
 Subject: [PATCH 2/4] generic: check the size after a buffered write runs out
  of space
 
-A buffered write that runs out of free space part way returns a short
-count, and the file size has to end at the last byte it wrote. ntfs raises
-the size to the end of the whole request before it copies anything and
-keeps it after the copy stops early, so the file grows by a tail of zeroes
-that the caller never wrote; "ntfs: trim the sizes after a short write" by
-Zhan Xusheng, under review on the ntfs list, fixes that. Fill a 512 MiB
-filesystem, free 256 KiB or more again, write eight times as much to a file
-in one write(2) that starts 64 KiB or one block before the end of the file,
-and check the size before and after a remount and the contents of the file.
-XFS and ext4 reserve space for all of a new range at once, so a write that
-started at the end of the file failed there with nothing written; this one
-stores the part over the old data and comes up short. A write error other
-than ENOSPC fails the test, and a
-write that fails with ENOSPC before storing anything is checked the same
-way but then reported as not run. generic/275 also runs a filesystem out of
-space with writes, but only checks that some data was written.
+When a buffered write runs out of space part way through, it returns a
+short count and must leave the file size at the end of the bytes it
+wrote. ntfs raised the size to the end of the whole request before
+copying and kept it after the copy stopped early, so the file grew by
+zeroes that were never written. Zhan Xusheng's "ntfs: trim the sizes
+after a short write", now in ntfs-next, fixes this.
+
+Add a test that fills a small filesystem, frees a little space, and
+issues one larger buffered write. Unlike generic/275, which only checks
+that some data was written, it checks the file size before and after a
+remount and compares the file contents.
+
+The write starts inside the existing data rather than at EOF. XFS and
+ext4 reserve space for a whole new range at once, so a write starting
+at EOF fails without writing anything instead of returning a short
+count. If the write still fails with ENOSPC before storing any bytes,
+the test checks that the file is unchanged and reports notrun.
 
 Reviewed-by: Baolin Liu <liubaolin@kylinos.cn>
 Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
