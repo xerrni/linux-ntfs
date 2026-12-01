@@ -1,4 +1,4 @@
-From 9cfaa6b53cf05e738de8112f396f342f564fb0c1 Mon Sep 17 00:00:00 2001
+From c116c92429629ac3d2fe7af8c1de852f1869ff97 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 25 Nov 2026 00:13:30 +0100
 Subject: [PATCH 2/4] generic: check the size after a buffered write runs out
@@ -24,21 +24,21 @@ space with writes, but only checks that some data was written.
 Reviewed-by: Baolin Liu <liubaolin@kylinos.cn>
 Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
- tests/generic/816     | 91 +++++++++++++++++++++++++++++++++++++++++++
+ tests/generic/816     | 92 +++++++++++++++++++++++++++++++++++++++++++
  tests/generic/816.out |  2 +
- 2 files changed, 93 insertions(+)
+ 2 files changed, 94 insertions(+)
  create mode 100755 tests/generic/816
  create mode 100644 tests/generic/816.out
 
 diff --git a/tests/generic/816 b/tests/generic/816
 new file mode 100755
-index 00000000..625a8429
+index 00000000..624b5373
 --- /dev/null
 +++ b/tests/generic/816
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,92 @@
 +#! /bin/bash
 +# SPDX-License-Identifier: GPL-2.0
-+# Copyright (c) 2026 Ernest Borowski <ernest.borowski.git@proton.me>.  All Rights Reserved.
++# Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
 +#
 +# FS QA Test No. 816
 +#
@@ -76,7 +76,8 @@ index 00000000..625a8429
 +
 +$XFS_IO_PROG -f -c "pwrite -q -S 0x11 0 $old" -c fsync "$file"
 +$XFS_IO_PROG -f -c "pwrite -q -S 0x33 0 $old" -c fsync "$SCRATCH_MNT/spare"
-+_fill_fs $((64 * 1024 * 1024)) "$SCRATCH_MNT/fill" "$blksz" 0 >> "$seqres.full" 2>&1
++_fill_fs $((64 * 1024 * 1024)) "$SCRATCH_MNT/fill" "$blksz" 0 \
++	>> "$seqres.full" 2>&1
 +rm -f "$SCRATCH_MNT/spare"
 +_scratch_sync
 +$DF_PROG "$SCRATCH_MNT" >> "$seqres.full"

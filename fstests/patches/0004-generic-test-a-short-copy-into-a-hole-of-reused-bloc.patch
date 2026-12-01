@@ -1,4 +1,4 @@
-From c58683afc028f8e984db1aaeccce4a9990aa55dc Mon Sep 17 00:00:00 2001
+From 3ea33d9f579809689bdceb65c19e29d8f35a387c Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 25 Nov 2026 00:13:31 +0100
 Subject: [PATCH 4/4] generic: test a short copy into a hole of reused blocks
@@ -27,21 +27,21 @@ filesystems turn discard on by default.
 Link: https://lore.kernel.org/all/20261124-b4-ntfs-delalloc-fixes-v2-0-f394c800ec03@proton.me/
 Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
- tests/generic/818     | 114 ++++++++++++++++++++++++++++++++++++++++++
+ tests/generic/818     | 117 ++++++++++++++++++++++++++++++++++++++++++
  tests/generic/818.out |   2 +
- 2 files changed, 116 insertions(+)
+ 2 files changed, 119 insertions(+)
  create mode 100755 tests/generic/818
  create mode 100644 tests/generic/818.out
 
 diff --git a/tests/generic/818 b/tests/generic/818
 new file mode 100755
-index 00000000..6211c901
+index 00000000..e894b778
 --- /dev/null
 +++ b/tests/generic/818
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,117 @@
 +#! /bin/bash
 +# SPDX-License-Identifier: GPL-2.0
-+# Copyright (c) 2026 Ernest Borowski <ernest.borowski.git@proton.me>.  All Rights Reserved.
++# Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
 +#
 +# FS QA Test No. 818
 +#
@@ -92,6 +92,7 @@ index 00000000..6211c901
 +fill_pass()
 +{
 +	local out
++	local enospc="^(pwrite|$2): No space left on device\$"
 +
 +	out=$($XFS_IO_PROG -f -c "pwrite -S 0xcd -b $1 0 512m" "$2" 2>&1)
 +	echo "$out" >> "$seqres.full"
@@ -99,13 +100,14 @@ index 00000000..6211c901
 +	# then stops without an error message; a write with no space left
 +	# fails with ENOSPC, and so may creating the file after a full pass.
 +	# shellcheck disable=SC2016 # $2 is the awk field, not a shell variable
-+	if ! echo "$out" | grep -q -E "^(pwrite|$2): No space left on device\$" &&
++	if ! echo "$out" | grep -q -E "$enospc" &&
 +	   ! echo "$out" | $AWK_PROG '/^wrote [0-9]+\/[0-9]+ bytes/ {
 +			split($2, n, "/"); if (n[1] + 0 < n[2] + 0) short = 1 }
 +			END { exit !short }'; then
 +		_fail "writes of $1 bytes to $2 did not run out of space"
 +	fi
-+	if echo "$out" | grep -E "^(pwrite|$2): " | grep -q -v 'No space left on device'; then
++	if echo "$out" | grep -E "^(pwrite|$2): " | \
++			grep -q -v 'No space left on device'; then
 +		_fail "writes of $1 bytes to $2 failed, see $seqres.full"
 +	fi
 +	_scratch_sync || _fail "syncfs after writes of $1 bytes failed"
@@ -130,13 +132,14 @@ index 00000000..6211c901
 +	$XFS_IO_PROG -f -c "pwrite -q -S 0xab 0 $size" -c fsync \
 +		-c "truncate 0" -c "truncate $size" \
 +		-c "pwrite -q -S 0x01 $((size - 1)) 1" "$file"
-+	written=$("$here/src/pwrite-short-copy" "$file" "$off" "$len" "$copy") || \
-+		_fail "pwrite-short-copy failed"
-+	echo "copy $copy: write of $len bytes at $off returned $written" >> "$seqres.full"
++	written=$("$here/src/pwrite-short-copy" "$file" "$off" "$len" \
++		"$copy") || _fail "pwrite-short-copy failed"
++	msg="copy $copy: write of $len bytes at $off returned $written"
++	echo "$msg" >> "$seqres.full"
 +	# The first $copy bytes of the buffer are readable, so the write must
 +	# store some of them and stop at the first unreadable byte.
 +	if [ "$written" -le 0 ] || [ "$written" -gt "$copy" ]; then
-+		echo "copy $copy: write of $len bytes at $off returned $written"
++		echo "$msg"
 +		continue
 +	fi
 +	$XFS_IO_PROG -c fsync "$file"
