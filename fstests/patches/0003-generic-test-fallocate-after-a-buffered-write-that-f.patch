@@ -1,32 +1,43 @@
-From 913b5d5bff990e5859647ef4fe1e98d874499cae Mon Sep 17 00:00:00 2001
+From db87764d2b66a62eb69b5d4d73264d5224c11cfe Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 25 Nov 2026 00:13:30 +0100
 Subject: [PATCH 3/4] generic: test fallocate after a buffered write that
  faulted
 
-A buffered write into a hole may reserve or map space before it copies from
-the user buffer, and when the copy faults on the first byte the write fails
-with EFAULT and must leave nothing behind. On ntfs the delayed allocation
-run it set up stayed in the runlist without any dirty data, and punching,
-collapsing or inserting a range through it shifted the run onto clusters of
-other files, so the file read their contents and ntfsck found the cluster
-bitmap inconsistent. The fixes are "ntfs: punch out the delalloc
-reservation of a failed buffered write" and "ntfs: do not shift the cluster
-number of a delalloc run on split" from the ntfs delayed allocation series,
-not merged yet. Fail a write over the first half of a sparse file, then
-punch, collapse, insert or write a range inside that half, and compare each
-file with its expected contents after a remount. The new helper
-src/pwrite-short-copy calls pwrite(2) once from a buffer whose readable
-part ends a given number of bytes in, and prints what it returned.
+A buffered write into a hole may reserve or map space before copying
+from user space. When the copy faults on the first byte, the write
+fails with EFAULT and must leave nothing behind.
 
-Link: https://lore.kernel.org/all/20261124-b4-ntfs-delalloc-fixes-v2-0-f394c800ec03@proton.me/
+On ntfs the delayed allocation run stayed in the runlist without any
+dirty data. Punching, collapsing or inserting a range through it then
+shifted the run onto clusters of other files, so the file read their
+contents and ntfsck found the cluster bitmap inconsistent. The fixes
+are "ntfs: punch out the delalloc reservation of a failed buffered
+write" and "ntfs: do not shift the cluster number of a delalloc run on
+split" from the ntfs delayed allocation series, still under review.
+
+Add a test that fails a write with EFAULT over the first half of a
+sparse file, then punches, collapses, inserts or writes a range inside
+that half and checks the contents after a remount. A new helper,
+src/pwrite-short-copy, calls pwrite(2) once from a buffer whose
+readable part ends after a given number of bytes and prints what
+pwrite(2) returned.
+
+The test writes the last byte of each file first. A failed write that
+moves the initialized size makes ntfs zero the range when it rolls the
+write back, which gives the reservation dirty data to write and hides
+the bug.
+
+Link: https://lore.kernel.org/all/20261130-b4-ntfs-delalloc-fixes-v3-0-874d34a6f1fe@proton.me/
+Reviewed-by: Baolin Liu <liubaolin@kylinos.cn>
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
  .gitignore              |   1 +
  src/Makefile            |   2 +-
  src/pwrite-short-copy.c | 101 ++++++++++++++++++++++++++++++++++++++++
- tests/generic/817       |  83 +++++++++++++++++++++++++++++++++
+ tests/generic/817       |  89 +++++++++++++++++++++++++++++++++++
  tests/generic/817.out   |   2 +
- 5 files changed, 188 insertions(+), 1 deletion(-)
+ 5 files changed, 194 insertions(+), 1 deletion(-)
  create mode 100644 src/pwrite-short-copy.c
  create mode 100755 tests/generic/817
  create mode 100644 tests/generic/817.out
@@ -58,13 +69,13 @@ index a1fc38d8..0b031620 100644
  	      btrfs_crc32c_forged_name.py popdir.pl popattr.py \
 diff --git a/src/pwrite-short-copy.c b/src/pwrite-short-copy.c
 new file mode 100644
-index 00000000..2f1c36a3
+index 00000000..5cba053f
 --- /dev/null
 +++ b/src/pwrite-short-copy.c
 @@ -0,0 +1,101 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
-+ * Copyright (c) 2026 Ernest Borowski <ernest.borowski.git@proton.me>.  All Rights Reserved.
++ * Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
 + *
 + * Call pwrite(2) once with a source buffer that ends in an inaccessible page,
 + * so that the copy from user space stops after a given number of bytes: the
@@ -165,13 +176,13 @@ index 00000000..2f1c36a3
 +}
 diff --git a/tests/generic/817 b/tests/generic/817
 new file mode 100755
-index 00000000..dff08a28
+index 00000000..6e205954
 --- /dev/null
 +++ b/tests/generic/817
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,89 @@
 +#! /bin/bash
 +# SPDX-License-Identifier: GPL-2.0
-+# Copyright (c) 2026 Ernest Borowski <ernest.borowski.git@proton.me>.  All Rights Reserved.
++# Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
 +#
 +# FS QA Test No. 817
 +#
@@ -196,10 +207,10 @@ index 00000000..dff08a28
 +_require_xfs_io_command "fcollapse"
 +_require_xfs_io_command "finsert"
 +
-+_scratch_mkfs >> $seqres.full 2>&1
++_scratch_mkfs >> "$seqres.full" 2>&1
 +_scratch_mount
 +
-+blksz=$(_get_file_block_size $SCRATCH_MNT)
++blksz=$(_get_file_block_size "$SCRATCH_MNT")
 +unit=$((blksz > 65536 ? blksz : 65536))
 +size=$((16 * unit))
 +piece=$((2 * unit))
@@ -207,46 +218,52 @@ index 00000000..dff08a28
 +# Data in other files, so that blocks a broken mapping points to are not zero.
 +for i in 1 2 3 4; do
 +	$XFS_IO_PROG -f -c "pwrite -q -S 0x3$i 0 $((8 * unit))" \
-+		$SCRATCH_MNT/other$i
++		"$SCRATCH_MNT/other$i"
 +done
 +_scratch_sync
 +
 +for op in none punch collapse insert write; do
 +	file=$SCRATCH_MNT/$op
-+	$XFS_IO_PROG -f -c "truncate $size" -c fsync $file
++	# Write the last byte first.  Then the failed write does not move the
++	# initialized size on ntfs, whose rollback would otherwise zero the
++	# range and so give the reservation dirty data to write.
++	$XFS_IO_PROG -f -c "truncate $size" \
++		-c "pwrite -q -S 0x01 $((size - 1)) 1" -c fsync "$file"
 +
 +	# EFAULT is errno 14
-+	ret=$($here/src/pwrite-short-copy $file 0 $((size / 2)) 0)
++	ret=$("$here/src/pwrite-short-copy" "$file" 0 $((size / 2)) 0)
 +	[ "$ret" = "-14" ] || \
 +		echo "$op: write from an unreadable buffer returned $ret"
 +
 +	newsize=$size
 +	case $op in
 +	punch)
-+		$XFS_IO_PROG -c "fpunch $piece $piece" $file
++		$XFS_IO_PROG -c "fpunch $piece $piece" "$file"
 +		;;
 +	collapse)
-+		$XFS_IO_PROG -c "fcollapse $piece $piece" $file
++		$XFS_IO_PROG -c "fcollapse $piece $piece" "$file"
 +		newsize=$((size - piece))
 +		;;
 +	insert)
-+		$XFS_IO_PROG -c "finsert $piece $piece" $file
++		$XFS_IO_PROG -c "finsert $piece $piece" "$file"
 +		newsize=$((size + piece))
 +		;;
 +	write)
-+		$XFS_IO_PROG -c "pwrite -q -S 0x77 $piece $unit" $file
++		$XFS_IO_PROG -c "pwrite -q -S 0x77 $piece $unit" "$file"
 +		;;
 +	esac
 +
-+	$XFS_IO_PROG -f -c "truncate $newsize" $tmp.$op
-+	[ $op = write ] && \
-+		$XFS_IO_PROG -c "pwrite -q -S 0x77 $piece $unit" $tmp.$op
++	$XFS_IO_PROG -f -c "truncate $newsize" \
++		-c "pwrite -q -S 0x01 $((newsize - 1)) 1" "$tmp.$op"
++	[ "$op" = write ] && \
++		$XFS_IO_PROG -c "pwrite -q -S 0x77 $piece $unit" "$tmp.$op"
 +done
 +
 +# Read everything back from the disk.
++# shellcheck disable=SC2119 # the mount options argument is optional
 +_scratch_cycle_mount
 +for op in none punch collapse insert write; do
-+	cmp -s $SCRATCH_MNT/$op $tmp.$op || \
++	cmp -s "$SCRATCH_MNT/$op" "$tmp.$op" || \
 +		echo "$op: file contents differ after the failed write"
 +done
 +

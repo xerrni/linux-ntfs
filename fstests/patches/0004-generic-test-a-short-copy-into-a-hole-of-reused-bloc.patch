@@ -1,38 +1,50 @@
-From 538c1cbaedf90f63e05c8a61f7f2ada68dc6ec55 Mon Sep 17 00:00:00 2001
+From 46be8866f6a9b7fd826776d88327ad1dcefb0aff Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 25 Nov 2026 00:13:31 +0100
 Subject: [PATCH 4/4] generic: test a short copy into a hole of reused blocks
 
-When a buffered write into a hole stops part way through a block because
-its source buffer runs into an unreadable page, only the bytes copied are
-dirty. A filesystem that allocates in units larger than the blocks it
-tracks as dirty, as ntfs does, has to zero the rest of the allocation, or
-reads return what the reused clusters held before. On ntfs the rest of the
-cluster read back the old file contents after an fsync and a remount, with
-4 KiB and with 64 KiB clusters; the fix is "ntfs: zero the rest of a new
-cluster after a short buffered write" from the ntfs delayed allocation
-series, not merged yet. Free the blocks of a filled file by truncating it
-to zero and back, write its last byte, write two and a half blocks into the
-hole from a buffer that is readable for 1000, 5096 or 12800 bytes, and
-compare the file with the expected contents after a remount.
+When a buffered write into a hole stops part way through a block
+because the source buffer hits an unreadable page, only the copied
+bytes are dirty. A filesystem that allocates in units larger than the
+blocks it tracks as dirty must zero the rest of the allocation, or the
+reused blocks expose old data.
 
-Link: https://lore.kernel.org/all/20261124-b4-ntfs-delalloc-fixes-v2-0-f394c800ec03@proton.me/
+On ntfs the rest of the cluster read back old file contents after an
+fsync and a remount, with 4 KiB and with 64 KiB clusters. The fix is
+"ntfs: zero the rest of a new cluster after a short buffered write"
+from the ntfs delayed allocation series, still under review.
+
+Add a test that fills a 512 MiB filesystem with data, frees the blocks
+of a file by truncating it to zero and back, and writes two and a half
+blocks into the hole from a buffer whose readable part ends in the
+first, second or third block. After an fsync and a remount it compares
+the file with the expected data and zeroes.
+
+A fill pass that does not run out of space or fails in another way,
+or a sync that fails, fails the test, as some blocks may then never
+have held data. The test does not run when online discard is on, as
+discard may zero the freed blocks. It reads the options the filesystem
+is mounted with, as some filesystems turn discard on by default.
+
+Link: https://lore.kernel.org/all/20261130-b4-ntfs-delalloc-fixes-v3-0-874d34a6f1fe@proton.me/
+Reviewed-by: Baolin Liu <liubaolin@kylinos.cn>
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
- tests/generic/818     | 58 +++++++++++++++++++++++++++++++++++++++++++
- tests/generic/818.out |  2 ++
- 2 files changed, 60 insertions(+)
+ tests/generic/818     | 117 ++++++++++++++++++++++++++++++++++++++++++
+ tests/generic/818.out |   2 +
+ 2 files changed, 119 insertions(+)
  create mode 100755 tests/generic/818
  create mode 100644 tests/generic/818.out
 
 diff --git a/tests/generic/818 b/tests/generic/818
 new file mode 100755
-index 00000000..97c30767
+index 00000000..e894b778
 --- /dev/null
 +++ b/tests/generic/818
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,117 @@
 +#! /bin/bash
 +# SPDX-License-Identifier: GPL-2.0
-+# Copyright (c) 2026 Ernest Borowski <ernest.borowski.git@proton.me>.  All Rights Reserved.
++# Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
 +#
 +# FS QA Test No. 818
 +#
@@ -42,11 +54,12 @@ index 00000000..97c30767
 +# the disk.  The blocks the hole gets may have held data before, so a block
 +# that is allocated but only partly written would expose that old data.
 +#
-+# Fill a file and fsync it, truncate it to zero and back to its size so that
-+# its old blocks are free again, write its last byte, then write two and a
-+# half blocks at a block boundary from a buffer with only part of it readable.
-+# After an fsync and a remount the file must hold the bytes the write returned
-+# and zeroes around them.
++# Fill a small filesystem with data, so that every block the hole can get held
++# data before.  Then fill a file and fsync it, truncate it to zero and back to
++# its size so that its old blocks are free again, write its last byte, and
++# write two and a half blocks at a block boundary from a buffer with only part
++# of it readable.  After an fsync and a remount the file must hold the bytes
++# the write returned and zeroes around them.
 +#
 +. ./common/preamble
 +_begin_fstest auto quick rw
@@ -55,34 +68,92 @@ index 00000000..97c30767
 +	"ntfs: zero the rest of a new cluster after a short buffered write"
 +
 +_require_scratch
++# Compressed data would not fill the filesystem.
++_require_no_compress
 +_require_test_program "pwrite-short-copy"
 +
-+_scratch_mkfs >> $seqres.full 2>&1
++_scratch_mkfs_sized $((512 * 1024 * 1024)) >> "$seqres.full" 2>&1
 +_scratch_mount
 +
-+blksz=$(_get_file_block_size $SCRATCH_MNT)
++# Online discard can make freed blocks read back as zeroes, which hides the
++# missing zeroing.  Some filesystems turn it on by default, so look at the
++# options the filesystem is mounted with, not at MOUNT_OPTIONS.
++if findmnt -rn -o OPTIONS "$SCRATCH_MNT" | tr ',' '\n' | \
++		grep -E -q '^discard(=|$)'; then
++	_notrun "online discard is enabled on the scratch filesystem"
++fi
++
++blksz=$(_get_file_block_size "$SCRATCH_MNT")
 +size=$((32 * blksz))
 +off=$((8 * blksz))
 +len=$((2 * blksz + blksz / 2))
 +file=$SCRATCH_MNT/file
++
++# Write file $2 with writes of $1 bytes until the filesystem is full.  A pass
++# that fails in another way, or that does not fill the filesystem, would leave
++# blocks that never held data, and the test would then prove nothing.
++fill_pass()
++{
++	local out
++	local enospc="^(pwrite|$2): No space left on device\$"
++
++	out=$($XFS_IO_PROG -f -c "pwrite -S 0xcd -b $1 0 512m" "$2" 2>&1)
++	echo "$out" >> "$seqres.full"
++	# A write that runs out of space part way comes back short, and xfs_io
++	# then stops without an error message; a write with no space left
++	# fails with ENOSPC, and so may creating the file after a full pass.
++	# shellcheck disable=SC2016 # $2 is the awk field, not a shell variable
++	if ! echo "$out" | grep -q -E "$enospc" &&
++	   ! echo "$out" | $AWK_PROG '/^wrote [0-9]+\/[0-9]+ bytes/ {
++			split($2, n, "/"); if (n[1] + 0 < n[2] + 0) short = 1 }
++			END { exit !short }'; then
++		_fail "writes of $1 bytes to $2 did not run out of space"
++	fi
++	if echo "$out" | grep -E "^(pwrite|$2): " | \
++			grep -q -v 'No space left on device'; then
++		_fail "writes of $1 bytes to $2 failed, see $seqres.full"
++	fi
++	_scratch_sync || _fail "syncfs after writes of $1 bytes failed"
++}
++
++# Write until ENOSPC, in large and then in single blocks, so that the only free
++# space left is what the file and the spare file free again.  _fill_fs is not
++# used, as it may preallocate, which writes no data.  The syncs let delayed
++# allocation give back what it reserved, so that the next pass writes it.
++$XFS_IO_PROG -f -c "pwrite -q -S 0xab 0 $size" -c fsync "$file"
++$XFS_IO_PROG -f -c "pwrite -q -S 0x33 0 $((2 * size))" -c fsync \
++	"$SCRATCH_MNT/spare"
++fill_pass 1m "$SCRATCH_MNT/fill1"
++fill_pass "$blksz" "$SCRATCH_MNT/fill2"
++rm -f "$SCRATCH_MNT/spare"
++_scratch_sync || _fail "syncfs after removing the spare file failed"
++$DF_PROG "$SCRATCH_MNT" >> "$seqres.full"
 +
 +# _scratch_cycle_mount sets $ret, so the write's result is kept in $written.
 +# Short copies that end in the first, second and third block of the write.
 +for copy in $((blksz / 4)) $((blksz + blksz / 4)) $((2 * blksz + blksz / 8)); do
 +	$XFS_IO_PROG -f -c "pwrite -q -S 0xab 0 $size" -c fsync \
 +		-c "truncate 0" -c "truncate $size" \
-+		-c "pwrite -q -S 0x01 $((size - 1)) 1" $file
-+	written=$($here/src/pwrite-short-copy $file $off $len $copy)
-+	echo "copy $copy: write of $len bytes at $off returned $written" >> $seqres.full
-+	$XFS_IO_PROG -c fsync $file
++		-c "pwrite -q -S 0x01 $((size - 1)) 1" "$file"
++	written=$("$here/src/pwrite-short-copy" "$file" "$off" "$len" \
++		"$copy") || _fail "pwrite-short-copy failed"
++	msg="copy $copy: write of $len bytes at $off returned $written"
++	echo "$msg" >> "$seqres.full"
++	# The first $copy bytes of the buffer are readable, so the write must
++	# store some of them and stop at the first unreadable byte.
++	if [ "$written" -le 0 ] || [ "$written" -gt "$copy" ]; then
++		echo "$msg"
++		continue
++	fi
++	$XFS_IO_PROG -c fsync "$file"
++	# shellcheck disable=SC2119 # the mount options argument is optional
 +	_scratch_cycle_mount
 +
-+	rm -f $tmp.expected
++	rm -f "$tmp.expected"
 +	$XFS_IO_PROG -f -c "truncate $size" \
-+		-c "pwrite -q -S 0x01 $((size - 1)) 1" $tmp.expected
-+	[ "$written" -gt 0 ] && \
-+		$XFS_IO_PROG -c "pwrite -q -S 0x5c $off $written" $tmp.expected
-+	cmp -s $file $tmp.expected || \
++		-c "pwrite -q -S 0x01 $((size - 1)) 1" \
++		-c "pwrite -q -S 0x5c $off $written" "$tmp.expected"
++	cmp -s "$file" "$tmp.expected" || \
 +		echo "copy $copy: file contents differ after a short copy"
 +done
 +

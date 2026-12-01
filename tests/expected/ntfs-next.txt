@@ -1,11 +1,11 @@
 # Expected results of tests/run_reproducers.sh on linkinjeon/ntfs.git
 # ntfs-next without any fix series, debug kernel from vm/build_kernel.sh,
 # DMESG_IGNORE='slab_common.c:111' (the boot-time duplicate slab name warning
-# that slab_cache_names checks on its own). Checked at ntfs-next 552aafd4390c.
-# aio_dio_partial, delalloc_partial_fail and stale_write_mapping were
-# checked at f674e4b6c315.
+# that slab_cache_names checks on its own). Checked at ntfs-next 329758f9d73b
+# ("ntfs: trim the sizes after a short write"), which made aio_dio_partial,
+# keep_size_short_write, killed_write_mmap and short_write_size pass.
 # Format: test name, then pass or fail.
-aio_dio_partial fail
+aio_dio_partial pass
 delalloc_accounting fail
 delalloc_alloc_failure fail
 delalloc_failed_write fail
@@ -13,22 +13,21 @@ delalloc_partial_fail fail
 delalloc_st_blocks fail
 delalloc_tail_zero_failure fail
 delalloc_zero_race fail
-# fstests_batch: generic/816, 817 and 818 fail in every section, except 818
-# with 512 byte clusters, which passes once 818 stops reading a ret that
-# _scratch_cycle_mount overwrote (checked at f674e4b6c315).
+# fstests_batch (fstests v4): generic/816 passes since 329758f9d73b, 817 and
+# 818 fail.
 fstests_batch fail
 fsx_parallel pass
 hole_fill_stale fail
-keep_size_short_write fail
+keep_size_short_write pass
 killed_short_write pass
-killed_write_mmap fail
+killed_write_mmap pass
 mkwrite_past_init fail
 ntfs_compressed_dir fail
 ntfs_compressed_frag_write fail
 ntfs_compressed_stages fail
 ntfs_compressed_write_errors fail
 short_copy_stale fail
-short_write_size fail
+short_write_size pass
 slab_cache_names fail
 sparse_cu_crafted fail
 sparse_cu_read pass
