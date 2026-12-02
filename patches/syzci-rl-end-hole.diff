@@ -1,0 +1,21 @@
+diff --git a/fs/ntfs/iomap.c b/fs/ntfs/iomap.c
+index ce916707f6..d097ae8e78 100644
+--- a/fs/ntfs/iomap.c
++++ b/fs/ntfs/iomap.c
+@@ -238,7 +238,15 @@ static int ntfs_read_iomap_begin_non_resident(struct inode *inode, loff_t offset
+ 		iomap->addr = ntfs_cluster_to_bytes(vol, lcn) + vcn_ofs;
+ 	}
+ 
+-	rl_length = ntfs_cluster_to_bytes(vol, rl->length - (vcn - rl->vcn));
++	/*
++	 * At or past the end of the runlist rl is its terminator, which has
++	 * no length and may start before @vcn: map the rest as a hole.
++	 */
++	if (rl->length)
++		rl_length = ntfs_cluster_to_bytes(vol,
++				rl->length - (vcn - rl->vcn));
++	else
++		rl_length = 0;
+ 
+ 	if (rl_length == 0 && rl->lcn > LCN_DELALLOC) {
+ 		ntfs_error(inode->i_sb,
