@@ -1,0 +1,70 @@
+From 06a2ddae3cc7e778b0b0276ee49cfc410856bc89 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Thu, 3 Dec 2026 02:06:05 +0100
+Subject: [PATCH] ntfs: map a hole past the end of the runlist in read
+ iomap_begin
+
+do_page_cache_ra() clamps a readahead to i_size before it takes the
+invalidate lock.  A truncate that shrinks the file meanwhile, or the
+rollback of a short buffered write, cuts the runlist while the readahead
+waits for the lock, and the readahead then asks to map offsets past the
+new end of the runlist.
+
+For a vcn past that end, ntfs_attr_vcn_to_rl() returns the terminator of
+the runlist with LCN_ENOENT.  The terminator has no length and may start
+several clusters before the vcn, so
+
+	rl->length - (vcn - rl->vcn)
+
+is negative, and ntfs_read_iomap_begin_non_resident() returns a mapping
+that ends before the position it was asked for:
+
+	WARNING: fs/iomap/iter.c:39 at iomap_iter+0x541/0xa80
+	 iomap_readahead+0x3e9/0xf20
+	 ntfs_readahead+0x202/0x270
+	 read_pages+0x193/0x5a0
+	 page_cache_ra_unbounded+0x754/0x9d0
+
+Map a hole of the length asked for when the lookup lands on the
+terminator, as for a vcn inside a hole.  The readahead then fills those
+folios with zeroes, which is what the range past the new end holds.
+
+syzbot ci found this on "ntfs: trim the sizes after a short write"
+v11.  ntfs-next without that patch reaches it too: readahead(2) racing
+ftruncate() up and down triggers the warning within seconds.
+
+Fixes: b041ca562526 ("ntfs: update iomap and address space operations")
+Cc: stable@vger.kernel.org
+Closes: https://lore.kernel.org/all/6b0ff1c0.8744ccba.1c9cf9.004e.GAE@google.com/
+Tested-by: syzbot@syzkaller.appspotmail.com
+---
+ fs/ntfs/iomap.c | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/fs/ntfs/iomap.c b/fs/ntfs/iomap.c
+index ce916707f6..577dab540b 100644
+--- a/fs/ntfs/iomap.c
++++ b/fs/ntfs/iomap.c
+@@ -238,7 +238,18 @@ static int ntfs_read_iomap_begin_non_resident(struct inode *inode, loff_t offset
+ 		iomap->addr = ntfs_cluster_to_bytes(vol, lcn) + vcn_ofs;
+ 	}
+ 
+-	rl_length = ntfs_cluster_to_bytes(vol, rl->length - (vcn - rl->vcn));
++	/*
++	 * Past the end of the runlist rl is its terminator, which has no
++	 * length and may start before @vcn.  Readahead gets here: it clamps
++	 * its range to i_size before it takes the invalidate lock, so a
++	 * truncate can shrink the runlist under it.  Map a hole there, as
++	 * the length computed from the terminator would be negative.
++	 */
++	if (rl->length)
++		rl_length = ntfs_cluster_to_bytes(vol,
++						  rl->length - (vcn - rl->vcn));
++	else
++		rl_length = 0;
+ 
+ 	if (rl_length == 0 && rl->lcn > LCN_DELALLOC) {
+ 		ntfs_error(inode->i_sb,
+-- 
+2.56.1
+
