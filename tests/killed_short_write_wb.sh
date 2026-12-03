@@ -4,5 +4,8 @@
 # the first page of the write. Writeback then allocates the write's clusters
 # on disk, so the rest of the cluster the copy stopped in, and the clusters
 # after it, must still read as zeroes after the kill.
+# The free space is filled with 0xab first, so that clusters writeback
+# allocates hold old data whichever ones it picks.
 KILLED_ARG=sync
+KILLED_FILL=1
 . "$HARNESS/killed_short_write.sh"
