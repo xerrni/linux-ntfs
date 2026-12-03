@@ -28,6 +28,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -132,6 +133,11 @@ int main(int argc, char **argv)
 				    SYNC_FILE_RANGE_WAIT_AFTER))
 			die("sync_file_range");
 		alarm(0);
+		struct stat stb;
+		if (fstat(fd, &stb))
+			die("fstat");
+		printf("after sync_file_range: %lld blocks allocated\n",
+		       (long long)stb.st_blocks);
 	}
 	kill(pid, SIGKILL);
 	waitpid(pid, &status, 0);
