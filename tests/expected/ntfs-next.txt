@@ -22,6 +22,9 @@ keep_size_short_write pass
 killed_short_write pass
 killed_write_mmap pass
 mkwrite_past_init fail
+# readahead_past_runlist: the read mapping past the end of the runlist; fixed
+# by "ntfs: map a hole past the end of the runlist in read iomap_begin".
+readahead_past_runlist fail
 ntfs_compressed_dir fail
 ntfs_compressed_frag_write fail
 ntfs_compressed_stages fail
