@@ -1,0 +1,234 @@
+From 7cf7e52b8305da826d7a89964b628f8b8575fe7b Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Tue, 24 Nov 2026 00:50:18 +0100
+Subject: [PATCH 1/2] iomap: punch out a run of clean blocks in one call
+
+iomap_write_delalloc_ifs_punch() calls ->punch() once for every clean
+block of a dirty folio.  A file system that reserves delayed allocation
+space in units larger than a block can release a unit only when one call
+covers it whole.  ntfs reserves whole clusters and uses 512 byte blocks,
+so with 1 KiB clusters a buffered write into a hole that fails after
+zeroing the first cluster of a 4 KiB folio leaves the other three
+clusters of that folio reserved, and writeback later allocates them.
+
+Pass each range of contiguous clean blocks to ->punch() in one call.
+The clean blocks at the start of a dirty folio join the range that ends
+there, and the clean blocks at the end of the part of the folio being
+scanned are left to the next punch, which also covers what follows
+them: the next folio, the gap to the next cached data, or the range past
+the end of the scan.  Otherwise a clean 1 KiB cluster that straddles the
+end of the scan, which stops at the block that holds EOF, still goes to
+->punch() in two parts and stays reserved.  The blocks left over are
+punched after their folio is unlocked, as the range past the end of the
+scan always was.  XFS and ext4 punch any range they are given, so for
+them this only means fewer calls.
+
+"ntfs: punch out the delalloc reservation of a failed buffered write"
+later in this series needs this, so it goes to stable with it.
+
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/iomap/buffered-io.c | 82 +++++++++++++++++++++---------------------
+ 1 file changed, 41 insertions(+), 41 deletions(-)
+
+diff --git a/fs/iomap/buffered-io.c b/fs/iomap/buffered-io.c
+index 25915c0f5e..2b9bcff7ce 100644
+--- a/fs/iomap/buffered-io.c
++++ b/fs/iomap/buffered-io.c
+@@ -1350,58 +1350,58 @@ int iomap_fsverity_write(struct file *file, loff_t pos, size_t length,
+ }
+ EXPORT_SYMBOL_GPL(iomap_fsverity_write);
+ 
+-static void iomap_write_delalloc_ifs_punch(struct inode *inode,
+-		struct folio *folio, loff_t start_byte, loff_t end_byte,
+-		struct iomap *iomap, iomap_punch_t punch)
+-{
+-	unsigned int first_blk, last_blk;
+-	loff_t last_byte;
+-	u8 blkbits = inode->i_blkbits;
+-	struct iomap_folio_state *ifs;
+-
+-	/*
+-	 * When we have per-block dirty tracking, there can be
+-	 * blocks within a folio which are marked uptodate
+-	 * but not dirty. In that case it is necessary to punch
+-	 * out such blocks to avoid leaking any delalloc blocks.
+-	 */
+-	ifs = folio->private;
+-	if (!ifs)
+-		return;
+-
+-	last_byte = min_t(loff_t, end_byte - 1, folio_next_pos(folio) - 1);
+-	first_blk = offset_in_folio(folio, start_byte) >> blkbits;
+-	last_blk = offset_in_folio(folio, last_byte) >> blkbits;
+-	while ((first_blk = ifs_next_clean_block(folio, first_blk, last_blk))
+-		       <= last_blk) {
+-		punch(inode, folio_pos(folio) + (first_blk << blkbits),
+-				1 << blkbits, iomap);
+-		first_blk++;
+-	}
+-}
+-
+ static void iomap_write_delalloc_punch(struct inode *inode, struct folio *folio,
+ 		loff_t *punch_start_byte, loff_t start_byte, loff_t end_byte,
+ 		struct iomap *iomap, iomap_punch_t punch)
+ {
++	loff_t range_end = min_t(loff_t, end_byte, folio_next_pos(folio));
++	unsigned int first_blk, last_blk, blk;
++	u8 blkbits = inode->i_blkbits;
++
+ 	if (!folio_test_dirty(folio))
+ 		return;
+ 
+-	/* if dirty, punch up to offset */
+-	if (start_byte > *punch_start_byte) {
+-		punch(inode, *punch_start_byte, start_byte - *punch_start_byte,
+-				iomap);
++	/* Without per-block state the whole folio is dirty. */
++	if (!folio->private) {
++		/* if dirty, punch up to offset */
++		if (start_byte > *punch_start_byte)
++			punch(inode, *punch_start_byte,
++			      start_byte - *punch_start_byte, iomap);
++		/*
++		 * Make sure the next punch start is correctly bound to
++		 * the end of this data range, not the end of the folio.
++		 */
++		*punch_start_byte = range_end;
++		return;
+ 	}
+ 
+-	/* Punch non-dirty blocks within folio */
+-	iomap_write_delalloc_ifs_punch(inode, folio, start_byte, end_byte,
+-			iomap, punch);
+-
+ 	/*
+-	 * Make sure the next punch start is correctly bound to
+-	 * the end of this data range, not the end of the folio.
++	 * When we have per-block dirty tracking, there can be blocks within a
++	 * folio which are marked uptodate but not dirty.  In that case it is
++	 * necessary to punch out such blocks to avoid leaking any delalloc
++	 * blocks.
++	 *
++	 * A file system that reserves space in units larger than a block can
++	 * only release a unit that one ->punch() call covers whole, so pass
++	 * every clean range in one call: the clean blocks before the first
++	 * dirty block join the range that ends at start_byte, and clean blocks
++	 * at the end of the range are not punched here but left to the next
++	 * punch, which also covers what follows them.  The next punch start
++	 * stays bound to the end of this data range, not the end of the folio.
+ 	 */
+-	*punch_start_byte = min_t(loff_t, end_byte, folio_next_pos(folio));
++	first_blk = offset_in_folio(folio, start_byte) >> blkbits;
++	last_blk = offset_in_folio(folio, range_end - 1) >> blkbits;
++	while ((blk = ifs_next_dirty_block(folio, first_blk, last_blk)) <=
++	       last_blk) {
++		loff_t pos = folio_pos(folio) + ((loff_t)blk << blkbits);
++
++		if (pos > *punch_start_byte)
++			punch(inode, *punch_start_byte,
++			      pos - *punch_start_byte, iomap);
++		first_blk = ifs_next_clean_block(folio, blk + 1, last_blk);
++		*punch_start_byte = min_t(loff_t, range_end, folio_pos(folio) +
++					  ((loff_t)first_blk << blkbits));
++	}
+ }
+ 
+ /*
+-- 
+2.56.1
+
+
+From 7fe1162f00479a14a7f0335d06388ddbcbf0cecf Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Tue, 24 Nov 2026 14:03:17 +0100
+Subject: [PATCH 2/2] iomap: add a helper to mark a range of a folio dirty
+
+A filesystem that allocates in units larger than a block may need
+writeback to write blocks that a buffered write did not copy into.  ntfs
+reserves whole clusters for delayed allocation, and after a short copy
+into a cluster that was a hole, writeback must also write the rest of
+that cluster, or the cluster shows its old contents on the disk there.
+folio_mark_dirty() marks every block of the folio dirty, so the delalloc
+release that follows no longer finds the clean blocks of the clusters
+the write did not reach and keeps them reserved: with 1 KiB and 2 KiB
+clusters, writeback then allocates a cluster that holds no data.
+
+Add iomap_dirty_folio_range(), which marks the folio and only the blocks
+covering a byte range dirty.  It and iomap_dirty_folio() share one
+internal helper; iomap_dirty_folio() keeps passing the mapping it is
+given, as ->dirty_folio may be called without the folio lock.
+
+"ntfs: zero the rest of a new cluster after a short buffered write"
+later in this series needs this, so it goes to stable with it.
+
+Cc: stable@vger.kernel.org
+Reviewed-by: Baolin Liu <liubaolin@kylinos.cn>
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/iomap/buffered-io.c | 32 ++++++++++++++++++++++++++------
+ include/linux/iomap.h  |  1 +
+ 2 files changed, 27 insertions(+), 6 deletions(-)
+
+diff --git a/fs/iomap/buffered-io.c b/fs/iomap/buffered-io.c
+index 2b9bcff7ce..d505668360 100644
+--- a/fs/iomap/buffered-io.c
++++ b/fs/iomap/buffered-io.c
+@@ -847,15 +847,35 @@ void iomap_invalidate_folio(struct folio *folio, size_t offset, size_t len)
+ }
+ EXPORT_SYMBOL_GPL(iomap_invalidate_folio);
+ 
+-bool iomap_dirty_folio(struct address_space *mapping, struct folio *folio)
++static bool __iomap_dirty_folio_range(struct address_space *mapping,
++		struct folio *folio, size_t off, size_t len)
+ {
+-	struct inode *inode = mapping->host;
+-	size_t len = folio_size(folio);
+-
+-	ifs_alloc(inode, folio, 0);
+-	iomap_set_range_dirty(folio, 0, len);
++	ifs_alloc(mapping->host, folio, 0);
++	iomap_set_range_dirty(folio, off, len);
+ 	return filemap_dirty_folio(mapping, folio);
+ }
++
++/**
++ * iomap_dirty_folio_range - mark a range of a folio dirty
++ * @folio: the locked, uptodate folio
++ * @off: byte offset of the range in @folio
++ * @len: length of the range in bytes
++ *
++ * Mark the blocks that cover [@off, @off + @len) and @folio dirty, but none
++ * of the other blocks of @folio, so that writeback writes only those blocks.
++ *
++ * Return: true if @folio was clean before, as filemap_dirty_folio() does.
++ */
++bool iomap_dirty_folio_range(struct folio *folio, size_t off, size_t len)
++{
++	return __iomap_dirty_folio_range(folio->mapping, folio, off, len);
++}
++EXPORT_SYMBOL_GPL(iomap_dirty_folio_range);
++
++bool iomap_dirty_folio(struct address_space *mapping, struct folio *folio)
++{
++	return __iomap_dirty_folio_range(mapping, folio, 0, folio_size(folio));
++}
+ EXPORT_SYMBOL_GPL(iomap_dirty_folio);
+ 
+ static void
+diff --git a/include/linux/iomap.h b/include/linux/iomap.h
+index 78a1b7603a..f80da4d8ff 100644
+--- a/include/linux/iomap.h
++++ b/include/linux/iomap.h
+@@ -445,6 +445,7 @@ struct folio *iomap_get_folio(struct iomap_iter *iter, loff_t pos, size_t len);
+ bool iomap_release_folio(struct folio *folio, gfp_t gfp_flags);
+ void iomap_invalidate_folio(struct folio *folio, size_t offset, size_t len);
+ bool iomap_dirty_folio(struct address_space *mapping, struct folio *folio);
++bool iomap_dirty_folio_range(struct folio *folio, size_t off, size_t len);
+ void iomap_folio_mark_uptodate(struct folio *folio);
+ int iomap_file_unshare(struct inode *inode, loff_t pos, loff_t len,
+ 		iomap_iter_next_fn next,
+-- 
+2.56.1
+
