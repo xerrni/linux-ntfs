@@ -1,0 +1,1503 @@
+From aaf1ce7b6cd887304836a99cc3caf339f55b21f2 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Tue, 24 Nov 2026 00:50:18 +0100
+Subject: [PATCH 01/11] iomap: punch out a run of clean blocks in one call
+
+iomap_write_delalloc_ifs_punch() calls ->punch() once for every clean
+block of a dirty folio.  A file system that reserves delayed allocation
+space in units larger than a block can release a unit only when one call
+covers it whole.  ntfs reserves whole clusters and uses 512 byte blocks,
+so with 1 KiB clusters a buffered write into a hole that fails after
+zeroing the first cluster of a 4 KiB folio leaves the other three
+clusters of that folio reserved, and writeback later allocates them.
+
+Pass each run of contiguous clean blocks to ->punch() in one call.  XFS
+and ext4 punch any range they are given, so for them this only means
+fewer calls.
+
+"ntfs: punch out the delalloc reservation of a failed buffered write"
+later in this series needs this, so it goes to stable with it.
+
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/iomap/buffered-io.c | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/fs/iomap/buffered-io.c b/fs/iomap/buffered-io.c
+index 25915c0f5e..b6dd56f1bd 100644
+--- a/fs/iomap/buffered-io.c
++++ b/fs/iomap/buffered-io.c
+@@ -1364,6 +1364,9 @@ static void iomap_write_delalloc_ifs_punch(struct inode *inode,
+ 	 * blocks within a folio which are marked uptodate
+ 	 * but not dirty. In that case it is necessary to punch
+ 	 * out such blocks to avoid leaking any delalloc blocks.
++	 * Pass each run of clean blocks in one call: a file system
++	 * that reserves space in units larger than a block can only
++	 * release a unit that it sees whole.
+ 	 */
+ 	ifs = folio->private;
+ 	if (!ifs)
+@@ -1374,9 +1377,13 @@ static void iomap_write_delalloc_ifs_punch(struct inode *inode,
+ 	last_blk = offset_in_folio(folio, last_byte) >> blkbits;
+ 	while ((first_blk = ifs_next_clean_block(folio, first_blk, last_blk))
+ 		       <= last_blk) {
+-		punch(inode, folio_pos(folio) + (first_blk << blkbits),
+-				1 << blkbits, iomap);
+-		first_blk++;
++		loff_t pos = folio_pos(folio) + (first_blk << blkbits);
++		unsigned int next_blk;
++
++		next_blk = ifs_next_dirty_block(folio, first_blk + 1, last_blk);
++		punch(inode, pos, (loff_t)(next_blk - first_blk) << blkbits,
++		      iomap);
++		first_blk = next_blk;
+ 	}
+ }
+ 
+-- 
+2.56.1
+
+
+From b5daff7a2cd4e926438107d148d095c96324da58 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Tue, 24 Nov 2026 14:03:17 +0100
+Subject: [PATCH 02/11] iomap: add a helper to mark a range of a folio dirty
+
+A filesystem that allocates in units larger than a block may need
+writeback to write blocks that a buffered write did not copy into.  ntfs
+reserves whole clusters for delayed allocation, and after a short copy
+into a cluster that was a hole, writeback must also write the rest of
+that cluster, or the cluster shows its old contents on the disk there.
+folio_mark_dirty() marks every block of the folio dirty, so the delalloc
+release that follows no longer finds the clean blocks of the clusters
+the write did not reach and keeps them reserved: with 1 KiB and 2 KiB
+clusters, writeback then allocates a cluster that holds no data.
+
+Add iomap_dirty_folio_range(), which marks the folio and only the blocks
+covering a byte range dirty.  It and iomap_dirty_folio() share one
+internal helper; iomap_dirty_folio() keeps passing the mapping it is
+given, as ->dirty_folio may be called without the folio lock.
+
+"ntfs: zero the rest of a new cluster after a short buffered write"
+later in this series needs this, so it goes to stable with it.
+
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/iomap/buffered-io.c | 32 ++++++++++++++++++++++++++------
+ include/linux/iomap.h  |  1 +
+ 2 files changed, 27 insertions(+), 6 deletions(-)
+
+diff --git a/fs/iomap/buffered-io.c b/fs/iomap/buffered-io.c
+index b6dd56f1bd..6fb783808f 100644
+--- a/fs/iomap/buffered-io.c
++++ b/fs/iomap/buffered-io.c
+@@ -847,15 +847,35 @@ void iomap_invalidate_folio(struct folio *folio, size_t offset, size_t len)
+ }
+ EXPORT_SYMBOL_GPL(iomap_invalidate_folio);
+ 
+-bool iomap_dirty_folio(struct address_space *mapping, struct folio *folio)
++static bool __iomap_dirty_folio_range(struct address_space *mapping,
++		struct folio *folio, size_t off, size_t len)
+ {
+-	struct inode *inode = mapping->host;
+-	size_t len = folio_size(folio);
+-
+-	ifs_alloc(inode, folio, 0);
+-	iomap_set_range_dirty(folio, 0, len);
++	ifs_alloc(mapping->host, folio, 0);
++	iomap_set_range_dirty(folio, off, len);
+ 	return filemap_dirty_folio(mapping, folio);
+ }
++
++/**
++ * iomap_dirty_folio_range - mark a range of a folio dirty
++ * @folio: the locked, uptodate folio
++ * @off: byte offset of the range in @folio
++ * @len: length of the range in bytes
++ *
++ * Mark the blocks that cover [@off, @off + @len) and @folio dirty, but none
++ * of the other blocks of @folio, so that writeback writes only those blocks.
++ *
++ * Return: true if @folio was clean before, as filemap_dirty_folio() does.
++ */
++bool iomap_dirty_folio_range(struct folio *folio, size_t off, size_t len)
++{
++	return __iomap_dirty_folio_range(folio->mapping, folio, off, len);
++}
++EXPORT_SYMBOL_GPL(iomap_dirty_folio_range);
++
++bool iomap_dirty_folio(struct address_space *mapping, struct folio *folio)
++{
++	return __iomap_dirty_folio_range(mapping, folio, 0, folio_size(folio));
++}
+ EXPORT_SYMBOL_GPL(iomap_dirty_folio);
+ 
+ static void
+diff --git a/include/linux/iomap.h b/include/linux/iomap.h
+index 78a1b7603a..f80da4d8ff 100644
+--- a/include/linux/iomap.h
++++ b/include/linux/iomap.h
+@@ -445,6 +445,7 @@ struct folio *iomap_get_folio(struct iomap_iter *iter, loff_t pos, size_t len);
+ bool iomap_release_folio(struct folio *folio, gfp_t gfp_flags);
+ void iomap_invalidate_folio(struct folio *folio, size_t offset, size_t len);
+ bool iomap_dirty_folio(struct address_space *mapping, struct folio *folio);
++bool iomap_dirty_folio_range(struct folio *folio, size_t off, size_t len);
+ void iomap_folio_mark_uptodate(struct folio *folio);
+ int iomap_file_unshare(struct inode *inode, loff_t pos, loff_t len,
+ 		iomap_iter_next_fn next,
+-- 
+2.56.1
+
+
+From 4fd8fcc4de7cb5791e6aedbfc262100eaa725104 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 14 Nov 2026 11:52:39 +0100
+Subject: [PATCH 03/11] ntfs: release delalloc reservations cut off by truncate
+
+A buffered write into a hole turns the hole into an LCN_DELALLOC run and
+reserves its clusters in vol->dirty_clusters
+(ntfs_write_simple_iomap_begin_non_resident()).  Writeback hands the
+reservation back when ntfs_cluster_alloc() allocates the run.
+
+A truncate that cuts off delalloc runs before writeback drops their
+dirty folios, frees the clusters of the attribute with
+ntfs_cluster_free(), which skips everything that is not a real cluster,
+and removes the runs with ntfs_rl_truncate_nolock().  Nothing gives the
+reservation back, so the free space reported by statfs() and used by
+ntfs_available_clusters_count() shrinks by that many clusters until the
+volume is unmounted.  $Bitmap is not affected.
+
+Workloads that rewrite files (open(O_TRUNC) + write) or truncate freshly
+written data lose free space quickly: a test that writes, truncates and
+punches holes in six 400 KiB files on a 128 MiB volume sees statfs()
+free space drop from 79 MB to zero in 80 seconds, after which writes
+fail with ENOSPC or come back short.  A 1 MiB buffered write followed by
+ftruncate(fd, 0) and sync leaves 256 (4 KiB) clusters reserved.
+
+Release the reservation of the delalloc runs that the shrink cuts off,
+before the runlist is truncated.
+
+Fixes: 495e90fa3348 ("ntfs: update attrib operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/ntfs/attrib.c | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/fs/ntfs/attrib.c b/fs/ntfs/attrib.c
+index c192333be8..3f19fd2ec7 100644
+--- a/fs/ntfs/attrib.c
++++ b/fs/ntfs/attrib.c
+@@ -4420,6 +4420,37 @@ static int ntfs_attr_make_resident(struct ntfs_inode *ni, struct ntfs_attr_searc
+ 	return 0;
+ }
+ 
++/*
++ * ntfs_release_delalloc_from - give back the reservation of delalloc runs
++ * @ni:		non-resident ntfs attribute whose runlist is about to be truncated
++ * @start_vcn:	first vcn that is cut off
++ *
++ * Delayed allocation reserves vol->dirty_clusters for every LCN_DELALLOC
++ * cluster when the buffered write is done and only gives it back when
++ * writeback allocates the clusters.  Runs cut off by a truncate never reach
++ * writeback (their dirty folios are dropped from the page cache), so their
++ * reservation has to be released here or it is lost until unmount.
++ *
++ * The runlist must be mapped completely and locked for writing.
++ */
++static void ntfs_release_delalloc_from(struct ntfs_inode *ni, s64 start_vcn)
++{
++	struct runlist_element *rl = ni->runlist.rl;
++	s64 nr = 0;
++
++	lockdep_assert_held_write(&ni->runlist.lock);
++
++	for (; rl && rl->length; rl++) {
++		if (rl->lcn != LCN_DELALLOC || rl->vcn + rl->length <= start_vcn)
++			continue;
++		nr += rl->vcn + rl->length - max(rl->vcn, start_vcn);
++	}
++	if (!nr)
++		return;
++	ntfs_release_dirty_clusters(ni->vol, nr);
++	ni->i_dealloc_clusters -= min_t(s64, nr, ni->i_dealloc_clusters);
++}
++
+ /*
+  * ntfs_non_resident_attr_shrink - shrink a non-resident, open ntfs attribute
+  * @ni:		non-resident ntfs attribute to shrink
+@@ -4516,6 +4547,8 @@ static int ntfs_non_resident_attr_shrink(struct ntfs_inode *ni,
+ 		}
+ 		ntfs_attr_put_search_ctx(ctx);
+ 
++		ntfs_release_delalloc_from(ni, first_free_vcn);
++
+ 		/* Truncate the runlist itself. */
+ 		if (ntfs_rl_truncate_nolock(vol, &ni->runlist, first_free_vcn)) {
+ 			/*
+-- 
+2.56.1
+
+
+From 34e1088da1c8011f46e02240594f248686bde98f Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 14 Nov 2026 11:52:44 +0100
+Subject: [PATCH 04/11] ntfs: do not consume delalloc reservations when filling
+ holes
+
+ntfs_attr_map_cluster() always calls ntfs_cluster_alloc() with
+is_dealloc set, which makes the allocator skip the dirty_clusters check
+and subtract the allocated clusters from vol->dirty_clusters.  That is
+right for writeback converting an LCN_DELALLOC run, whose clusters were
+reserved by the buffered write, but ntfs_attr_map_cluster() also fills
+plain holes for fallocate(), direct I/O and page_mkwrite(), which never
+reserved anything.  Those allocations release reservations that belong
+to dirty data of other files, and can use clusters that are promised to
+that data, so writeback of the delayed data can later run out of space
+although every earlier check succeeded.
+
+Reproducer: write 1 MiB to file A without syncing (statfs() free space
+drops by 256 clusters), then fallocate() 1 MiB on file B: free space
+does not drop at all.
+
+Only treat the allocation as consuming a reservation when the run being
+filled is a delalloc run.  Filling a hole now fails with ENOSPC when the
+remaining free clusters are all reserved for delayed data, so a write
+fault into a hole of an mmap()ed file gets SIGBUS in that case, as on
+other filesystems with delayed allocation.
+
+Fixes: 495e90fa3348 ("ntfs: update attrib operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/ntfs/attrib.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/fs/ntfs/attrib.c b/fs/ntfs/attrib.c
+index 3f19fd2ec7..31ee811458 100644
+--- a/fs/ntfs/attrib.c
++++ b/fs/ntfs/attrib.c
+@@ -5557,8 +5557,14 @@ int ntfs_attr_map_cluster(struct ntfs_inode *ni, s64 vcn_start, s64 *lcn_start,
+ 		}
+ 	}
+ 
++	/*
++	 * Only a delayed-allocation run holds a reservation in
++	 * vol->dirty_clusters for the allocator to consume.  Holes filled by
++	 * fallocate(), direct I/O or page_mkwrite() have none and must leave
++	 * the reservations of other writers alone.
++	 */
+ 	rlc = ntfs_cluster_alloc(vol, vcn, clu_count, lcn_seek_from, DATA_ZONE,
+-			false, true, true);
++			false, true, lcn == LCN_DELALLOC);
+ 	if (IS_ERR(rlc)) {
+ 		err = PTR_ERR(rlc);
+ 		goto out;
+-- 
+2.56.1
+
+
+From f43ec5f286f50e27e4f151691f2e94471d16cdd8 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 14 Nov 2026 15:50:20 +0100
+Subject: [PATCH 05/11] ntfs: keep delalloc reservations when a cluster
+ allocation fails
+
+ntfs_cluster_alloc() sets vol->dirty_clusters to 0 when it fails after
+the free space check, which in practice means -ENOMEM or -EIO while it
+scans the bitmap.  vol->dirty_clusters is the sum of the reservations
+of every delalloc run on the volume, and those runs are still there, so
+the reset makes statfs() and the next allocations treat the reserved
+clusters as free.  Buffered writes then reserve the same clusters a
+second time, and writeback of the delayed data later fails with ENOSPC
+and loses it.
+
+ntfs_attr_map_cluster() has the converse problem on its own error
+paths: once the allocator succeeded for a delalloc run it has taken
+that run's reservation, but when the runlist copy, the runlist merge or
+the mapping pairs update fails afterwards, the clusters are freed and
+the run stays delalloc without a reservation.
+
+Reproducer (fault injection): write 4 MiB to file A without syncing,
+then fsync another file with /proc/thread-self/fail-nth set so that the
+kvzalloc() in ntfs_cluster_alloc() fails.  statfs() free space jumps
+back up by 1025 of the 1028 clusters A holds (4 KiB clusters). Writing a
+file of the size statfs() then reports and syncing loses about 4 MiB of
+that file's data; on 512 byte, 4 KiB and 64 KiB clusters alike.  Fault
+sites after the allocation (the runlist copy in ntfs_attr_map_cluster())
+raise the free space by the clusters of the failed request.
+
+Leave vol->dirty_clusters alone when the allocation fails, and hold the
+reservation again when ntfs_attr_map_cluster() puts a delalloc run back
+after the allocator consumed it, before the clusters are freed, so that
+no other writer can reserve them in between.  If freeing them fails too,
+the run keeps the clusters and the hold is dropped again.  The error
+path after a failed mapping pairs update now returns the error without
+also reporting the freed clusters as allocated.
+
+Fixes: 11ccc9107dc4 ("ntfs: update runlist handling and cluster allocator")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/ntfs/attrib.c   | 24 +++++++++++++++++++++++-
+ fs/ntfs/lcnalloc.c |  1 -
+ 2 files changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/fs/ntfs/attrib.c b/fs/ntfs/attrib.c
+index 31ee811458..3944e32764 100644
+--- a/fs/ntfs/attrib.c
++++ b/fs/ntfs/attrib.c
+@@ -5465,6 +5465,19 @@ int ntfs_attr_truncate(struct ntfs_inode *ni, const s64 newsize)
+ 				    HOLES_NO : HOLES_OK);
+ }
+ 
++/*
++ * The allocator has taken the reservation of a delalloc run whose clusters
++ * are about to be freed again, the run staying delalloc: hold the
++ * reservation again first, so that no other writer can reserve the freed
++ * clusters in between.
++ */
++static void ntfs_map_cluster_rehold(struct ntfs_volume *vol, bool was_delalloc,
++				    s64 clu_count)
++{
++	if (was_delalloc)
++		ntfs_hold_dirty_clusters(vol, clu_count);
++}
++
+ int ntfs_attr_map_cluster(struct ntfs_inode *ni, s64 vcn_start, s64 *lcn_start,
+ 		s64 *lcn_count, s64 max_clu_count, bool *balloc, bool update_mp,
+ 		bool skip_holes)
+@@ -5476,6 +5489,7 @@ int ntfs_attr_map_cluster(struct ntfs_inode *ni, s64 vcn_start, s64 *lcn_start,
+ 	struct runlist_element *old_rl = NULL;
+ 	s64 vcn = vcn_start, lcn, clu_count;
+ 	s64 lcn_seek_from = -1;
++	bool was_delalloc;
+ 	int err = 0;
+ 	size_t new_rl_count, old_rl_count;
+ 
+@@ -5563,8 +5577,9 @@ int ntfs_attr_map_cluster(struct ntfs_inode *ni, s64 vcn_start, s64 *lcn_start,
+ 	 * fallocate(), direct I/O or page_mkwrite() have none and must leave
+ 	 * the reservations of other writers alone.
+ 	 */
++	was_delalloc = lcn == LCN_DELALLOC;
+ 	rlc = ntfs_cluster_alloc(vol, vcn, clu_count, lcn_seek_from, DATA_ZONE,
+-			false, true, lcn == LCN_DELALLOC);
++			false, true, was_delalloc);
+ 	if (IS_ERR(rlc)) {
+ 		err = PTR_ERR(rlc);
+ 		goto out;
+@@ -5578,6 +5593,7 @@ int ntfs_attr_map_cluster(struct ntfs_inode *ni, s64 vcn_start, s64 *lcn_start,
+ 			 old_rl_count * sizeof(*old_rl), GFP_NOFS);
+ 	if (!old_rl) {
+ 		err = -ENOMEM;
++		ntfs_map_cluster_rehold(vol, was_delalloc, clu_count);
+ 		if (ntfs_cluster_free_from_rl(vol, rlc)) {
+ 			ntfs_error(vol->sb,
+ 				   "Failed to free cluster allocation after runlist backup failure.");
+@@ -5591,6 +5607,7 @@ int ntfs_attr_map_cluster(struct ntfs_inode *ni, s64 vcn_start, s64 *lcn_start,
+ 	if (IS_ERR(rl)) {
+ 		ntfs_error(vol->sb, "Failed to merge runlists");
+ 		err = PTR_ERR(rl);
++		ntfs_map_cluster_rehold(vol, was_delalloc, clu_count);
+ 		if (ntfs_cluster_free_from_rl(vol, rlc))
+ 			ntfs_error(vol->sb, "Failed to free hot clusters.");
+ 		kvfree(rlc);
+@@ -5613,11 +5630,15 @@ int ntfs_attr_map_cluster(struct ntfs_inode *ni, s64 vcn_start, s64 *lcn_start,
+ 		if (err) {
+ 			s64 freed;
+ 
++			ntfs_map_cluster_rehold(vol, was_delalloc, clu_count);
+ 			freed = ntfs_cluster_free(ni, vcn, clu_count, ctx);
+ 			if (freed < 0 || freed != clu_count) {
+ 				ntfs_error(vol->sb,
+ 					   "Failed to free cluster allocation. Leaving inconsistent metadata.\n");
+ 				NVolSetErrors(vol);
++				/* The run keeps its clusters: drop the hold again. */
++				if (was_delalloc)
++					ntfs_release_dirty_clusters(vol, clu_count);
+ 				goto out;
+ 			}
+ 
+@@ -5635,6 +5656,7 @@ int ntfs_attr_map_cluster(struct ntfs_inode *ni, s64 vcn_start, s64 *lcn_start,
+ 					   "Failed to restore mapping pairs after allocation rollback.\n");
+ 				NVolSetErrors(vol);
+ 			}
++			goto out;
+ 		}
+ 	} else {
+ 		VFS_I(ni)->i_blocks += clu_count << (vol->cluster_size_bits - 9);
+diff --git a/fs/ntfs/lcnalloc.c b/fs/ntfs/lcnalloc.c
+index 7e00016f42..2fbc24e4c6 100644
+--- a/fs/ntfs/lcnalloc.c
++++ b/fs/ntfs/lcnalloc.c
+@@ -799,7 +799,6 @@ switch_to_data1_zone:		search_zone = 2;
+ 	} else if (err == -ENOSPC)
+ 		ntfs_debug("No space left at all, err = -ENOSPC, first free lcn = 0x%llx.",
+ 				vol->data1_zone_pos);
+-	atomic64_set(&vol->dirty_clusters, 0);
+ 
+ out_restore:
+ 	up_write(&vol->lcnbmp_lock);
+-- 
+2.56.1
+
+
+From cddeecaafba9a49d4e158b50b9b23e5054842f99 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 14 Nov 2026 12:02:51 +0100
+Subject: [PATCH 06/11] ntfs: release the delalloc reservations of an evicted
+ inode
+
+When an inode is evicted with LCN_DELALLOC runs left in its runlist,
+truncate_inode_pages_final() drops their dirty folios and the clusters
+reserved for them in vol->dirty_clusters are never given back.  Only the
+deletion of a base inode released anything, using the per-inode
+i_dealloc_clusters counter.  This leaks free space until unmount when a
+named stream with delayed data is removed (ntfs_stream_finish_remove()
+truncates the page cache and ntfs_attr_rm() frees only real clusters),
+when a file is unlinked while one of its named streams has delayed data
+(ntfs_cleanup_deleted_inode() drops the stream inode, whose reservation
+is not covered by the base inode's counter), and when an inode that
+keeps a delalloc run no dirty folio covers (see the next patches) is
+evicted.
+
+Reproducer: mount with streams_interface=windows, write 1 MiB to f:s,
+rm f:s (or rm f), sync: statfs() reports 256 (4 KiB) clusters less free
+space than after a remount.
+
+Release the reservations of whatever delalloc runs are left in the
+runlist when any ntfs inode is evicted, and drop the counter-based
+release from the deletion path, which would release them twice.
+
+Fixes: b041ca562526 ("ntfs: update iomap and address space operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/ntfs/attrib.c | 12 +++++++-----
+ fs/ntfs/attrib.h |  1 +
+ fs/ntfs/inode.c  | 12 +++++++++++-
+ 3 files changed, 19 insertions(+), 6 deletions(-)
+
+diff --git a/fs/ntfs/attrib.c b/fs/ntfs/attrib.c
+index 3944e32764..71fc4ca006 100644
+--- a/fs/ntfs/attrib.c
++++ b/fs/ntfs/attrib.c
+@@ -4427,13 +4427,15 @@ static int ntfs_attr_make_resident(struct ntfs_inode *ni, struct ntfs_attr_searc
+  *
+  * Delayed allocation reserves vol->dirty_clusters for every LCN_DELALLOC
+  * cluster when the buffered write is done and only gives it back when
+- * writeback allocates the clusters.  Runs cut off by a truncate never reach
+- * writeback (their dirty folios are dropped from the page cache), so their
+- * reservation has to be released here or it is lost until unmount.
++ * writeback allocates the clusters.  Runs cut off by a truncate, or left in
++ * the runlist of an inode that is evicted, never reach writeback (their dirty
++ * folios are dropped from the page cache), so their reservation has to be
++ * released here or it is lost until unmount.
+  *
+- * The runlist must be mapped completely and locked for writing.
++ * The runlist must be locked for writing.  It need not be mapped completely:
++ * delalloc runs only exist in fragments of the runlist that are mapped.
+  */
+-static void ntfs_release_delalloc_from(struct ntfs_inode *ni, s64 start_vcn)
++void ntfs_release_delalloc_from(struct ntfs_inode *ni, s64 start_vcn)
+ {
+ 	struct runlist_element *rl = ni->runlist.rl;
+ 	s64 nr = 0;
+diff --git a/fs/ntfs/attrib.h b/fs/ntfs/attrib.h
+index 0415f817dc..8d72e9180c 100644
+--- a/fs/ntfs/attrib.h
++++ b/fs/ntfs/attrib.h
+@@ -110,6 +110,7 @@ int ntfs_attr_fallocate(struct ntfs_inode *ni, loff_t start, loff_t byte_len, bo
+ int ntfs_non_resident_attr_insert_range(struct ntfs_inode *ni, s64 start_vcn, s64 len);
+ int ntfs_non_resident_attr_collapse_range(struct ntfs_inode *ni, s64 start_vcn, s64 len);
+ int ntfs_non_resident_attr_punch_hole(struct ntfs_inode *ni, s64 start_vcn, s64 len);
++void ntfs_release_delalloc_from(struct ntfs_inode *ni, s64 start_vcn);
+ int __ntfs_attr_truncate_vfs(struct ntfs_inode *ni, const s64 newsize,
+ 		const s64 i_size);
+ int ntfs_attr_expand(struct ntfs_inode *ni, const s64 newsize, const s64 prealloc_size);
+diff --git a/fs/ntfs/inode.c b/fs/ntfs/inode.c
+index 3aac1d7d31..651427c31f 100644
+--- a/fs/ntfs/inode.c
++++ b/fs/ntfs/inode.c
+@@ -430,7 +430,6 @@ static int ntfs_non_resident_dealloc_clusters(struct ntfs_inode *ni)
+ 		}
+ 	}
+ 
+-	ntfs_release_dirty_clusters(ni->vol, ni->i_dealloc_clusters);
+ 	ntfs_attr_put_search_ctx(actx);
+ 	return err;
+ }
+@@ -2470,6 +2469,17 @@ void ntfs_evict_big_inode(struct inode *vi)
+ 
+ 	truncate_inode_pages_final(&vi->i_data);
+ 
++	/*
++	 * The dirty folios dropped above never reach writeback.  Give back
++	 * the reservations of the delalloc runs they had, for named streams
++	 * and attribute inodes as well as for base inodes.
++	 */
++	if (NInoNonResident(ni) && ni->runlist.rl) {
++		down_write(&ni->runlist.lock);
++		ntfs_release_delalloc_from(ni, 0);
++		up_write(&ni->runlist.lock);
++	}
++
+ 	if (!vi->i_nlink) {
+ 		if (!NInoAttr(ni)) {
+ 			/* Never called with extent inodes */
+-- 
+2.56.1
+
+
+From 000bebc29507e6759d3c3e6b05eadf94d5a8abcb Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 14 Nov 2026 12:04:35 +0100
+Subject: [PATCH 07/11] ntfs: do not shift the cluster number of a delalloc run
+ on split
+
+ntfs_rl_punch_hole() and ntfs_rl_collapse_range() advance the lcn of a
+run they split with "if (lcn > LCN_HOLE) lcn += n".  LCN_DELALLOC (-1)
+is greater than LCN_HOLE (-2), so splitting a delalloc run turns its
+tail into a run of real clusters starting at n - 1.
+ntfs_rl_insert_range() advances it unconditionally; its callers insert
+holes, so only a hole split for a non-hole source and a split delalloc
+run are affected.  ntfs_rle_lcn_contiguous() has the same problem and
+can merge a delalloc run with a following real run.
+
+The punched-out part then goes to ntfs_cluster_free_from_rl(), which
+frees clusters that belong to other files or to metadata, and the part
+left in the runlist maps the file onto them.  Delalloc runs normally do
+not survive the writeback that fallocate() does first, but a buffered
+write that fails after ->iomap_begin() leaves one without dirty folios
+(fixed by the next patch); FALLOC_FL_PUNCH_HOLE or COLLAPSE_RANGE
+through it then corrupts the volume (ntfsck: "Found 1 inconsistent
+bitmap block(s)").
+
+Only shift the lcn of runs that have real clusters.
+
+Fixes: 11ccc9107dc4 ("ntfs: update runlist handling and cluster allocator")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/ntfs/runlist.c | 13 +++++++------
+ 1 file changed, 7 insertions(+), 6 deletions(-)
+
+diff --git a/fs/ntfs/runlist.c b/fs/ntfs/runlist.c
+index 76ba6ab72b..1e87db35ce 100644
+--- a/fs/ntfs/runlist.c
++++ b/fs/ntfs/runlist.c
+@@ -1770,7 +1770,7 @@ s64 ntfs_rl_get_compressed_size(struct ntfs_volume *vol, struct runlist_element
+ static inline bool ntfs_rle_lcn_contiguous(struct runlist_element *left_rle,
+ 					   struct runlist_element *right_rle)
+ {
+-	if (left_rle->lcn > LCN_HOLE &&
++	if (left_rle->lcn >= 0 &&
+ 	    left_rle->lcn + left_rle->length == right_rle->lcn)
+ 		return true;
+ 	else if (left_rle->lcn == LCN_HOLE && right_rle->lcn == LCN_HOLE)
+@@ -1832,7 +1832,8 @@ struct runlist_element *ntfs_rl_insert_range(struct runlist_element *dst_rl, int
+ 
+ 		i_rl[0].vcn = start_vcn;
+ 		i_rl[0].length -= dst_rl_split.length;
+-		i_rl[0].lcn += dst_rl_split.length;
++		if (i_rl[0].lcn >= 0)
++			i_rl[0].lcn += dst_rl_split.length;
+ 	} else {
+ 		struct runlist_element *dst_rle, *src_rle;
+ merge_src_rle:
+@@ -1988,7 +1989,7 @@ struct runlist_element *ntfs_rl_punch_hole(struct runlist_element *dst_rl, int d
+ 
+ 		(*punch_rl)[0].vcn = start_vcn;
+ 		(*punch_rl)[0].length -= first_cnt;
+-		if ((*punch_rl)[0].lcn > LCN_HOLE)
++		if ((*punch_rl)[0].lcn >= 0)
+ 			(*punch_rl)[0].lcn += first_cnt;
+ 	}
+ 
+@@ -2008,7 +2009,7 @@ struct runlist_element *ntfs_rl_punch_hole(struct runlist_element *dst_rl, int d
+ 
+ 		new_rl[new_1st_cnt + 1].vcn = end_vcn + 1;
+ 		new_rl[new_1st_cnt + 1].length -= first_cnt;
+-		if (new_rl[new_1st_cnt + 1].lcn > LCN_HOLE)
++		if (new_rl[new_1st_cnt + 1].lcn >= 0)
+ 			new_rl[new_1st_cnt + 1].lcn += first_cnt;
+ 
+ 		if (one_split_3)
+@@ -2136,7 +2137,7 @@ struct runlist_element *ntfs_rl_collapse_range(struct runlist_element *dst_rl, i
+ 
+ 		(*punch_rl)[0].vcn = start_vcn;
+ 		(*punch_rl)[0].length -= first_cnt;
+-		if ((*punch_rl)[0].lcn > LCN_HOLE)
++		if ((*punch_rl)[0].lcn >= 0)
+ 			(*punch_rl)[0].lcn += first_cnt;
+ 	}
+ 
+@@ -2150,7 +2151,7 @@ struct runlist_element *ntfs_rl_collapse_range(struct runlist_element *dst_rl, i
+ 
+ 		new_rl[new_1st_cnt].vcn = end_vcn + 1;
+ 		new_rl[new_1st_cnt].length -= first_cnt;
+-		if (new_rl[new_1st_cnt].lcn > LCN_HOLE)
++		if (new_rl[new_1st_cnt].lcn >= 0)
+ 			new_rl[new_1st_cnt].lcn += first_cnt;
+ 
+ 		if (one_split_3)
+-- 
+2.56.1
+
+
+From 64de9ad22405394ad5f0703981475b7a9f334b77 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 14 Nov 2026 12:07:40 +0100
+Subject: [PATCH 08/11] ntfs: punch out the delalloc reservation of a failed
+ buffered write
+
+ntfs_write_simple_iomap_begin_non_resident() turns the holes a buffered
+write covers into LCN_DELALLOC runs and reserves their clusters before
+any data is copied.  If the copy then fails or comes up short (EFAULT
+from the user buffer, a fatal signal), the clusters that no dirty folio
+covers stay delalloc.  Writeback never allocates them, so the
+reservation is kept until the inode is evicted, and the stale runs
+survive the writeback that fallocate() relies on before it edits the
+runlist.
+
+Reproducer: a pwrite() of 512 KiB from an unmapped address into a hole
+of a 1 MiB sparse file fails with EFAULT and leaves 128 (4 KiB) clusters
+reserved after sync.  A FALLOC_FL_PUNCH_HOLE or COLLAPSE_RANGE through
+the range then hits the run splitting bug fixed by the previous patch.
+
+Do what XFS does: in ->iomap_end() of a delalloc mapping that was not
+written completely, let iomap_write_delalloc_release() find the ranges
+without dirty data and turn the clusters entirely inside them back into
+holes, releasing their reservation.  Clusters that still hold dirty data
+stay delalloc, including the partial first and last clusters of an
+unaligned write that ->iomap_begin() zeroed in the page cache; those are
+written back as zeros, as before.  Delalloc runs are holes on disk, so
+the mapping pairs do not change.
+
+The error path of ->iomap_begin() itself, taken when zeroing the edges
+of the new run fails, only subtracted the reservation and left the run
+and i_dealloc_clusters in place, so a later truncate or eviction would
+release it a second time.  Use the same release there.
+
+Fixes: b041ca562526 ("ntfs: update iomap and address space operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/ntfs/attrib.c | 63 ++++++++++++++++++++++++++++++++++++++++++
+ fs/ntfs/attrib.h |  1 +
+ fs/ntfs/iomap.c  | 71 +++++++++++++++++++++++++++++++++++++++++++++++-
+ 3 files changed, 134 insertions(+), 1 deletion(-)
+
+diff --git a/fs/ntfs/attrib.c b/fs/ntfs/attrib.c
+index 71fc4ca006..3de589ca0b 100644
+--- a/fs/ntfs/attrib.c
++++ b/fs/ntfs/attrib.c
+@@ -4453,6 +4453,69 @@ void ntfs_release_delalloc_from(struct ntfs_inode *ni, s64 start_vcn)
+ 	ni->i_dealloc_clusters -= min_t(s64, nr, ni->i_dealloc_clusters);
+ }
+ 
++/*
++ * ntfs_attr_punch_delalloc - turn delalloc runs back into holes
++ * @ni:		non-resident ntfs attribute
++ * @start_vcn:	first vcn of the range
++ * @len:	number of clusters in the range
++ *
++ * Turn the LCN_DELALLOC parts of [@start_vcn, @start_vcn + @len) into holes
++ * and give back their reservation.  Used when a buffered write that reserved
++ * them failed before it dirtied any folio over them, so that writeback will
++ * never allocate them.  Runs that are not delalloc (anymore) are left alone.
++ * Delalloc runs are stored as holes on disk, so the mapping pairs need no
++ * update.
++ *
++ * The caller holds the mrec_lock of the base inode and the runlist lock for
++ * writing.
++ */
++void ntfs_attr_punch_delalloc(struct ntfs_inode *ni, s64 start_vcn, s64 len)
++{
++	struct runlist_element *rl, *punch_rl;
++	s64 vcn = start_vcn, end_vcn = start_vcn + len, run_end;
++	size_t new_rl_count;
++	int rl_count, err;
++
++	lockdep_assert_held_write(&ni->runlist.lock);
++
++	err = ntfs_attr_map_whole_runlist(ni);
++	if (err) {
++		ntfs_error(ni->vol->sb,
++			   "Failed to map the runlist to drop delalloc runs: %d", err);
++		return;
++	}
++
++	while (vcn < end_vcn) {
++		rl = ntfs_rl_find_vcn_nolock(ni->runlist.rl, vcn);
++		if (!rl || !rl->length)
++			break;
++		run_end = min(rl->vcn + rl->length, end_vcn);
++		if (rl->lcn != LCN_DELALLOC) {
++			vcn = run_end;
++			continue;
++		}
++
++		for (rl = ni->runlist.rl, rl_count = 0; rl->length; rl++)
++			rl_count++;
++		rl = ntfs_rl_punch_hole(ni->runlist.rl, rl_count + 1, vcn,
++					run_end - vcn, &punch_rl, &new_rl_count);
++		if (IS_ERR(rl)) {
++			ntfs_error(ni->vol->sb,
++				   "Failed to drop delalloc run at vcn 0x%llx: %ld",
++				   vcn, PTR_ERR(rl));
++			break;
++		}
++		kvfree(punch_rl);
++		ni->runlist.rl = rl;
++		ni->runlist.count = new_rl_count;
++
++		ntfs_release_dirty_clusters(ni->vol, run_end - vcn);
++		ni->i_dealloc_clusters -= min_t(s64, run_end - vcn,
++						ni->i_dealloc_clusters);
++		vcn = run_end;
++	}
++}
++
+ /*
+  * ntfs_non_resident_attr_shrink - shrink a non-resident, open ntfs attribute
+  * @ni:		non-resident ntfs attribute to shrink
+diff --git a/fs/ntfs/attrib.h b/fs/ntfs/attrib.h
+index 8d72e9180c..dd073f9fd7 100644
+--- a/fs/ntfs/attrib.h
++++ b/fs/ntfs/attrib.h
+@@ -111,6 +111,7 @@ int ntfs_non_resident_attr_insert_range(struct ntfs_inode *ni, s64 start_vcn, s6
+ int ntfs_non_resident_attr_collapse_range(struct ntfs_inode *ni, s64 start_vcn, s64 len);
+ int ntfs_non_resident_attr_punch_hole(struct ntfs_inode *ni, s64 start_vcn, s64 len);
+ void ntfs_release_delalloc_from(struct ntfs_inode *ni, s64 start_vcn);
++void ntfs_attr_punch_delalloc(struct ntfs_inode *ni, s64 start_vcn, s64 len);
+ int __ntfs_attr_truncate_vfs(struct ntfs_inode *ni, const s64 newsize,
+ 		const s64 i_size);
+ int ntfs_attr_expand(struct ntfs_inode *ni, const s64 newsize, const s64 prealloc_size);
+diff --git a/fs/ntfs/iomap.c b/fs/ntfs/iomap.c
+index ce916707f6..1909824c30 100644
+--- a/fs/ntfs/iomap.c
++++ b/fs/ntfs/iomap.c
+@@ -372,6 +372,10 @@ static int ntfs_zero_range(struct inode *inode, loff_t offset, loff_t length)
+ 				NULL);
+ }
+ 
++static void ntfs_write_delalloc_release(struct inode *inode, loff_t pos,
++					loff_t length, ssize_t written,
++					unsigned int flags, struct iomap *iomap);
++
+ static int ntfs_write_simple_iomap_begin_non_resident(struct inode *inode, loff_t offset,
+ 						      loff_t length, struct iomap *iomap)
+ {
+@@ -543,7 +547,13 @@ static int ntfs_write_simple_iomap_begin_non_resident(struct inode *inode, loff_
+ 			if (err == -EPERM)
+ 				err = 0;
+ 			if (err) {
+-				ntfs_release_dirty_clusters(vol, max_clu_count);
++				/*
++				 * Nothing will be copied: drop the delalloc
++				 * clusters that no zeroed folio covers.
++				 */
++				ntfs_write_delalloc_release(inode, offset,
++							    iomap->length, 0,
++							    IOMAP_WRITE, iomap);
+ 				return err;
+ 			}
+ 		}
+@@ -762,6 +772,61 @@ static int ntfs_write_iomap_end_resident(struct inode *inode, loff_t pos,
+ 	return written;
+ }
+ 
++static void ntfs_write_delalloc_punch(struct inode *inode, loff_t offset,
++				      loff_t length, struct iomap *iomap)
++{
++	struct ntfs_inode *ni = NTFS_I(inode);
++	struct ntfs_inode *mrec_ni = ntfs_inode_is_named_stream(ni) ?
++			ntfs_base_inode(ni) : ni;
++	struct ntfs_volume *vol = ni->vol;
++	/* Clusters that still hold some dirty data stay delalloc. */
++	loff_t start = round_up(offset, vol->cluster_size);
++	loff_t end = round_down(offset + length, vol->cluster_size);
++
++	if (start >= end)
++		return;
++
++	mutex_lock(&mrec_ni->mrec_lock);
++	down_write(&ni->runlist.lock);
++	ntfs_attr_punch_delalloc(ni, ntfs_bytes_to_cluster(vol, start),
++				 ntfs_bytes_to_cluster(vol, end - start));
++	up_write(&ni->runlist.lock);
++	mutex_unlock(&mrec_ni->mrec_lock);
++}
++
++/*
++ * A buffered write that failed or copied less than it mapped leaves delalloc
++ * clusters that no dirty folio covers: writeback never allocates them, so
++ * their reservation would stay until the inode is evicted, and the stale
++ * delalloc runs would outlive the flush done by fallocate() and friends.
++ * Punch them out again, keeping every cluster that has dirty data in the
++ * page cache.
++ */
++static void ntfs_write_delalloc_release(struct inode *inode, loff_t pos,
++					loff_t length, ssize_t written,
++					unsigned int flags, struct iomap *iomap)
++{
++	struct ntfs_volume *vol = NTFS_I(inode)->vol;
++	loff_t start_byte, end_byte;
++
++	/*
++	 * Delalloc is reserved per cluster, which can be larger than the
++	 * block size iomap_last_written_block() would round to.
++	 */
++	if (written)
++		start_byte = round_up(pos + written, vol->cluster_size);
++	else
++		start_byte = round_down(pos, vol->cluster_size);
++	end_byte = round_up(pos + length, vol->cluster_size);
++	if (start_byte >= end_byte)
++		return;
++
++	filemap_invalidate_lock(inode->i_mapping);
++	iomap_write_delalloc_release(inode, start_byte, end_byte, flags, iomap,
++				     ntfs_write_delalloc_punch);
++	filemap_invalidate_unlock(inode->i_mapping);
++}
++
+ static int ntfs_write_iomap_end(struct inode *inode, loff_t pos, loff_t length,
+ 				ssize_t written, unsigned int flags,
+ 				struct iomap *iomap)
+@@ -769,6 +834,10 @@ static int ntfs_write_iomap_end(struct inode *inode, loff_t pos, loff_t length,
+ 	if (iomap->type == IOMAP_INLINE)
+ 		return ntfs_write_iomap_end_resident(inode, pos, length,
+ 						     written, flags, iomap);
++	if (iomap->type == IOMAP_DELALLOC && iomap->flags & IOMAP_F_NEW &&
++	    !(flags & IOMAP_FAULT) && written < length)
++		ntfs_write_delalloc_release(inode, pos, length, written, flags,
++					    iomap);
+ 	return written;
+ }
+ 
+-- 
+2.56.1
+
+
+From 3641af625ee7f92005f523c863d763c35d7eada7 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 14 Nov 2026 13:41:40 +0100
+Subject: [PATCH 09/11] ntfs: zero new delalloc clusters even when writeback
+ allocates them
+
+When a buffered write starts or ends inside a cluster that is a hole,
+ntfs_write_simple_iomap_begin_non_resident() turns the hole into an
+LCN_DELALLOC run and then zeroes the part of the first and last cluster
+that the write does not cover, in the page cache, so that writeback
+writes whole clusters.  initialized_size already covers that part, and
+the clusters writeback allocates are not zeroed on disk.
+
+The zeroing runs after mrec_lock and the runlist lock are dropped, and
+its ->iomap_valid() check, ntfs_iomap_valid(), calls the mapping stale
+as soon as the run is no longer delalloc.  Writeback that runs meanwhile
+(the background flusher, or FIEMAP_FLAG_SYNC and sync_file_range(),
+which do not take the inode lock) picks up the folios that were zeroed
+first, and ntfs_attr_map_cluster() allocates the whole delalloc run for
+them.  iomap_zero_range() then stops with -EPERM from
+ntfs_zero_read_iomap_end(), which the caller ignores.  The rest of the
+cluster is neither in the page cache nor on disk, so reads return what
+the reallocated clusters held before: data of deleted or truncated files.
+
+Reproducer: fill a file, fsync, truncate it to 0 and back up, then write
+small pieces at unaligned offsets into the holes while other threads
+call FIEMAP with FIEMAP_FLAG_SYNC.  With 4 KiB and 64 KiB clusters the
+old contents show up within seconds, also without the FIEMAP threads.
+
+The validity check was there to keep the zeroing from overwriting data
+that an mmap write put into the new cluster in that window.  Hold the
+invalidate lock across ->iomap_begin() of a buffered write instead,
+which keeps page faults out from the moment the hole becomes delalloc
+until it is zeroed, and zero with the plain seek mapping, which zeroes
+delalloc and mapped ranges alike, so that writeback allocating the run
+no longer matters.  The error path of ->iomap_begin() now runs with the
+invalidate lock held.
+
+Fixes: b041ca562526 ("ntfs: update iomap and address space operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/ntfs/iomap.c | 127 +++++++++++++++++++++---------------------------
+ 1 file changed, 55 insertions(+), 72 deletions(-)
+
+diff --git a/fs/ntfs/iomap.c b/fs/ntfs/iomap.c
+index 1909824c30..fd94d4b34f 100644
+--- a/fs/ntfs/iomap.c
++++ b/fs/ntfs/iomap.c
+@@ -297,39 +297,6 @@ static int ntfs_read_iomap_end(struct inode *inode, loff_t pos, loff_t length,
+ DEFINE_IOMAP_ITER_NEXT_END(ntfs_read_iomap_next, ntfs_read_iomap_begin,
+ 		ntfs_read_iomap_end);
+ 
+-/*
+- * Check that the cached iomap still matches the NTFS runlist before
+- * iomap_zero_range() is called. if the runlist changes while iomap is
+- * iterating a cached iomap, iomap_zero_range() may overwrite folios
+- * that have been already written with valid data.
+- */
+-static bool ntfs_iomap_valid(struct inode *inode, const struct iomap *iomap)
+-{
+-	struct ntfs_inode *ni = NTFS_I(inode);
+-	struct runlist_element *rl;
+-	s64 vcn, lcn;
+-
+-	if (!NInoNonResident(ni))
+-		return false;
+-
+-	vcn = iomap->offset >> ni->vol->cluster_size_bits;
+-
+-	down_read(&ni->runlist.lock);
+-	rl = __ntfs_attr_find_vcn_nolock(&ni->runlist, vcn);
+-	if (IS_ERR(rl)) {
+-		up_read(&ni->runlist.lock);
+-		return false;
+-	}
+-	lcn = ntfs_rl_vcn_to_lcn(rl, vcn);
+-	up_read(&ni->runlist.lock);
+-	return lcn == LCN_DELALLOC;
+-}
+-
+-static const struct iomap_write_ops ntfs_zero_iomap_folio_ops = {
+-	.put_folio = ntfs_iomap_put_folio,
+-	.iomap_valid = ntfs_iomap_valid,
+-};
+-
+ static int ntfs_seek_iomap_begin(struct inode *inode, loff_t offset, loff_t length,
+ 		unsigned int flags, struct iomap *iomap, struct iomap *srcmap)
+ {
+@@ -337,17 +304,6 @@ static int ntfs_seek_iomap_begin(struct inode *inode, loff_t offset, loff_t leng
+ 			srcmap, false, false);
+ }
+ 
+-static int ntfs_zero_read_iomap_end(struct inode *inode, loff_t pos, loff_t length,
+-		ssize_t written, unsigned int flags, struct iomap *iomap)
+-{
+-	if ((flags & IOMAP_ZERO) && (iomap->flags & IOMAP_F_STALE))
+-		return -EPERM;
+-	return written;
+-}
+-
+-static DEFINE_IOMAP_ITER_NEXT_END(ntfs_zero_read_iomap_next,
+-		ntfs_seek_iomap_begin, ntfs_zero_read_iomap_end);
+-
+ DEFINE_IOMAP_ITER_NEXT(ntfs_seek_iomap_next, ntfs_seek_iomap_begin);
+ 
+ int ntfs_dio_zero_range(struct inode *inode, loff_t offset, loff_t length)
+@@ -362,19 +318,28 @@ int ntfs_dio_zero_range(struct inode *inode, loff_t offset, loff_t length)
+ 				     BLKDEV_ZERO_NOUNMAP);
+ }
+ 
++/*
++ * Zero the part of a new delalloc cluster that the buffered write does not
++ * cover, in the page cache, so that writeback writes the whole cluster.
++ * Writeback can allocate the delalloc run while this runs (the folios
++ * zeroed first are dirty), so the zeroing must not depend on the mapping
++ * staying delalloc: iomap_zero_range() zeroes delalloc and mapped ranges
++ * alike.  The caller holds the invalidate lock, which keeps page faults
++ * from putting data into the cluster meanwhile.
++ */
+ static int ntfs_zero_range(struct inode *inode, loff_t offset, loff_t length)
+ {
+-	return iomap_zero_range(inode,
+-				offset, length,
+-				NULL,
+-				ntfs_zero_read_iomap_next,
+-				&ntfs_zero_iomap_folio_ops,
++	lockdep_assert_held_write(&inode->i_mapping->invalidate_lock);
++
++	return iomap_zero_range(inode, offset, length, NULL,
++				ntfs_seek_iomap_next, &ntfs_iomap_folio_ops,
+ 				NULL);
+ }
+ 
+-static void ntfs_write_delalloc_release(struct inode *inode, loff_t pos,
+-					loff_t length, ssize_t written,
+-					unsigned int flags, struct iomap *iomap);
++static void __ntfs_write_delalloc_release(struct inode *inode, loff_t pos,
++					  loff_t length, ssize_t written,
++					  unsigned int flags,
++					  struct iomap *iomap);
+ 
+ static int ntfs_write_simple_iomap_begin_non_resident(struct inode *inode, loff_t offset,
+ 						      loff_t length, struct iomap *iomap)
+@@ -528,8 +493,7 @@ static int ntfs_write_simple_iomap_begin_non_resident(struct inode *inode, loff_
+ 							      z_start,
+ 							      z_end - z_start);
+ 			}
+-			if ((!err || err == -EPERM) &&
+-			    max_clu_count > 1 &&
++			if (!err && max_clu_count > 1 &&
+ 			    (iomap->length & vol->cluster_size_mask &&
+ 			     end < ni->initialized_size)) {
+ 				loff_t z_start, z_end;
+@@ -544,16 +508,15 @@ static int ntfs_write_simple_iomap_begin_non_resident(struct inode *inode, loff_
+ 							      z_end - z_start);
+ 			}
+ 
+-			if (err == -EPERM)
+-				err = 0;
+ 			if (err) {
+ 				/*
+ 				 * Nothing will be copied: drop the delalloc
+ 				 * clusters that no zeroed folio covers.
+ 				 */
+-				ntfs_write_delalloc_release(inode, offset,
+-							    iomap->length, 0,
+-							    IOMAP_WRITE, iomap);
++				__ntfs_write_delalloc_release(inode, offset,
++							      iomap->length, 0,
++							      IOMAP_WRITE,
++							      iomap);
+ 				return err;
+ 			}
+ 		}
+@@ -721,16 +684,27 @@ static int ntfs_write_iomap_begin_non_resident(struct inode *inode, loff_t offse
+ 	struct ntfs_inode *mrec_ni = ntfs_inode_is_named_stream(ni) ?
+ 			ntfs_base_inode(ni) : ni;
+ 
+-	mutex_lock(&mrec_ni->mrec_lock);
++	if (ntfs_iomap_flags & NTFS_IOMAP_FLAGS_BEGIN) {
++		int err;
+ 
+-	if (ntfs_iomap_flags & NTFS_IOMAP_FLAGS_BEGIN)
+-		return  ntfs_write_simple_iomap_begin_non_resident(inode, offset,
+-								   length, iomap);
+-	else
+-		return ntfs_write_da_iomap_begin_non_resident(inode,
+-							      offset, length,
+-							      flags, iomap,
+-							      ntfs_iomap_flags);
++		/*
++		 * A hole becomes delalloc here and the rest of its partial
++		 * clusters is zeroed after the locks below are dropped: keep
++		 * page faults, which could write into those clusters, out
++		 * until then.
++		 */
++		filemap_invalidate_lock(inode->i_mapping);
++		mutex_lock(&mrec_ni->mrec_lock);
++		err = ntfs_write_simple_iomap_begin_non_resident(inode, offset,
++								 length, iomap);
++		filemap_invalidate_unlock(inode->i_mapping);
++		return err;
++	}
++
++	mutex_lock(&mrec_ni->mrec_lock);
++	return ntfs_write_da_iomap_begin_non_resident(inode, offset, length,
++						      flags, iomap,
++						      ntfs_iomap_flags);
+ }
+ 
+ static int __ntfs_write_iomap_begin(struct inode *inode, loff_t offset,
+@@ -802,9 +776,10 @@ static void ntfs_write_delalloc_punch(struct inode *inode, loff_t offset,
+  * Punch them out again, keeping every cluster that has dirty data in the
+  * page cache.
+  */
+-static void ntfs_write_delalloc_release(struct inode *inode, loff_t pos,
+-					loff_t length, ssize_t written,
+-					unsigned int flags, struct iomap *iomap)
++static void __ntfs_write_delalloc_release(struct inode *inode, loff_t pos,
++					  loff_t length, ssize_t written,
++					  unsigned int flags,
++					  struct iomap *iomap)
+ {
+ 	struct ntfs_volume *vol = NTFS_I(inode)->vol;
+ 	loff_t start_byte, end_byte;
+@@ -821,9 +796,17 @@ static void ntfs_write_delalloc_release(struct inode *inode, loff_t pos,
+ 	if (start_byte >= end_byte)
+ 		return;
+ 
+-	filemap_invalidate_lock(inode->i_mapping);
+ 	iomap_write_delalloc_release(inode, start_byte, end_byte, flags, iomap,
+ 				     ntfs_write_delalloc_punch);
++}
++
++static void ntfs_write_delalloc_release(struct inode *inode, loff_t pos,
++					loff_t length, ssize_t written,
++					unsigned int flags, struct iomap *iomap)
++{
++	filemap_invalidate_lock(inode->i_mapping);
++	__ntfs_write_delalloc_release(inode, pos, length, written, flags,
++				      iomap);
+ 	filemap_invalidate_unlock(inode->i_mapping);
+ }
+ 
+-- 
+2.56.1
+
+
+From afb7397c6eb6e4b5a303a2b0a80c5086cfc49ed9 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 14 Nov 2026 13:52:39 +0100
+Subject: [PATCH 10/11] ntfs: zero the rest of a new cluster after a short
+ buffered write
+
+ntfs_write_simple_iomap_begin_non_resident() turns the holes a buffered
+write covers into LCN_DELALLOC runs, and zeroes in the page cache only
+the parts of the first and last cluster that the write will not cover.
+When the copy from user space stops inside a cluster (the source buffer
+runs into an unmapped page, or a fatal signal), only the bytes copied
+are dirty.  Writeback allocates the whole cluster and writes the dirty
+blocks, and the rest of the cluster keeps what the reused clusters held
+before.  Below initialized_size, for example a write into a hole of a
+sparse file, reads return that old data.
+
+Reproducer: fill a file, fsync, truncate it to 0 and back up, write the
+last byte, then pwrite() 2.5 clusters at a cluster boundary from a
+buffer whose readable part ends 5096 bytes in: the write returns 5096,
+and after fsync and drop_caches the rest of the second cluster (4 KiB
+clusters) or of the first (64 KiB clusters) reads back the old file
+contents.
+
+Mark the mappings that ->iomap_begin() made out of a hole, and on a
+short copy make writeback write the rest of the cluster the copy stopped
+in, before the unused delalloc clusters after it are punched out: under
+the invalidate lock, the blocks of that range in folios already in the
+page cache are marked dirty as they are, with iomap_dirty_folio_range()
+(they hold the zeroes __iomap_write_begin() put there, or data an mmap
+write added meanwhile, which must not be lost), and the rest of the
+range is zeroed while it is still delalloc (once a write fault or
+writeback has allocated it, an mmap write's data may have left the page
+cache; a follow-up series makes both zero a partly written cluster on
+the disk before mapping it).  The other blocks of those folios stay
+clean, so the punch still releases the clusters the write did not reach.
+When the writer has a fatal signal pending, iomap_zero_range() refuses
+to run in its context (-EINTR), so the zeroing goes through
+ntfs_zero_range_unkillable(), which the short write fix added to file.c
+for the same case and which zeroes from a worker then.  It is no longer
+static, and it now checks with lockdep that its caller holds the
+invalidate lock, as both callers do.
+
+If the zeroing fails, the write still returns the bytes it copied, so
+the error is also recorded in the mapping with mapping_set_error(), and
+a later fsync() reports it.
+
+Fixes: b041ca562526 ("ntfs: update iomap and address space operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/ntfs/file.c  |  5 +--
+ fs/ntfs/iomap.c | 95 +++++++++++++++++++++++++++++++++++++++++++++++++
+ fs/ntfs/iomap.h |  1 +
+ 3 files changed, 99 insertions(+), 2 deletions(-)
+
+diff --git a/fs/ntfs/file.c b/fs/ntfs/file.c
+index 31ff35176e..3363f0abdd 100644
+--- a/fs/ntfs/file.c
++++ b/fs/ntfs/file.c
+@@ -901,12 +901,13 @@ static void ntfs_zero_workfn(struct work_struct *work)
+  * still be zeroed: zero from a worker then, which has no signal to see.  The
+  * caller holds the invalidate lock, which keeps page faults out meanwhile.
+  */
+-static int ntfs_zero_range_unkillable(struct inode *inode, loff_t pos,
+-				      loff_t len)
++int ntfs_zero_range_unkillable(struct inode *inode, loff_t pos, loff_t len)
+ {
+ 	struct ntfs_zero_work zw = { .inode = inode, .pos = pos, .len = len };
+ 	int err;
+ 
++	lockdep_assert_held_write(&inode->i_mapping->invalidate_lock);
++
+ 	if (!fatal_signal_pending(current)) {
+ 		err = iomap_zero_range(inode, pos, len, NULL,
+ 				       ntfs_seek_iomap_next,
+diff --git a/fs/ntfs/iomap.c b/fs/ntfs/iomap.c
+index fd94d4b34f..2ee08fa738 100644
+--- a/fs/ntfs/iomap.c
++++ b/fs/ntfs/iomap.c
+@@ -12,6 +12,9 @@
+ #include "ntfs.h"
+ #include "iomap.h"
+ 
++/* iomap->flags: ->iomap_begin() turned a hole into this delalloc mapping */
++#define NTFS_IOMAP_F_WAS_HOLE		IOMAP_F_PRIVATE
++
+ static void ntfs_iomap_put_folio_non_resident(struct inode *inode, loff_t pos,
+ 					      unsigned int len, struct folio *folio)
+ {
+@@ -481,6 +484,9 @@ static int ntfs_write_simple_iomap_begin_non_resident(struct inode *inode, loff_
+ 		if (lcn <= LCN_HOLE) {
+ 			loff_t end = offset + length;
+ 
++			/* The whole mapping was a hole before this write. */
++			iomap->flags |= NTFS_IOMAP_F_WAS_HOLE;
++
+ 			if (vcn_ofs || ((vol->cluster_size > iomap->length) &&
+ 					end < ni->initialized_size)) {
+ 				loff_t z_start, z_end;
+@@ -800,11 +806,100 @@ static void __ntfs_write_delalloc_release(struct inode *inode, loff_t pos,
+ 				     ntfs_write_delalloc_punch);
+ }
+ 
++/* True if the cluster at byte @pos is still a delalloc run. */
++static bool ntfs_pos_is_delalloc(struct inode *inode, loff_t pos)
++{
++	struct ntfs_inode *ni = NTFS_I(inode);
++	s64 vcn = ntfs_bytes_to_cluster(ni->vol, pos);
++	struct runlist_element *rl;
++	s64 lcn;
++
++	down_read(&ni->runlist.lock);
++	rl = __ntfs_attr_find_vcn_nolock(&ni->runlist, vcn);
++	lcn = IS_ERR(rl) ? LCN_EINVAL : ntfs_rl_vcn_to_lcn(rl, vcn);
++	up_read(&ni->runlist.lock);
++	return lcn == LCN_DELALLOC;
++}
++
++/*
++ * Make writeback write all of [start, end), the rest of a cluster that was a
++ * hole and that a short buffered write filled only in part.  Folios in the
++ * page cache keep their contents (the zeroes __iomap_write_begin() put
++ * there, or data an mmap write added meanwhile), and only their blocks in
++ * the range are dirtied: other clean blocks of the folio may be holes, or
++ * delalloc clusters the write did not reach, which the caller punches out.
++ * The rest of the range is zeroed only while the cluster is still delalloc:
++ * once a write fault or writeback has allocated it, what an mmap write put
++ * there since may be on the disk only, and zeroing the page cache would
++ * overwrite it.  The caller holds the invalidate lock.
++ */
++static int ntfs_dirty_cluster_tail(struct inode *inode, loff_t start,
++				   loff_t end)
++{
++	struct folio *folio;
++	loff_t next;
++	int err = 0;
++
++	lockdep_assert_held_write(&inode->i_mapping->invalidate_lock);
++	while (!err && start < end) {
++		folio = filemap_lock_folio(inode->i_mapping,
++					   start >> PAGE_SHIFT);
++		if (IS_ERR(folio)) {
++			next = min_t(loff_t, round_up(start + 1, PAGE_SIZE),
++				     end);
++			if (ntfs_pos_is_delalloc(inode, start))
++				err = ntfs_zero_range_unkillable(inode, start,
++								 next - start);
++		} else {
++			bool uptodate = folio_test_uptodate(folio);
++			size_t off = offset_in_folio(folio, start);
++
++			next = min_t(loff_t, folio_pos(folio) +
++				     folio_size(folio), end);
++			if (uptodate)
++				iomap_dirty_folio_range(folio, off,
++							next - start);
++			folio_unlock(folio);
++			folio_put(folio);
++			if (!uptodate && ntfs_pos_is_delalloc(inode, start))
++				err = ntfs_zero_range_unkillable(inode, start,
++								 next - start);
++		}
++		start = next;
++	}
++	return err;
++}
++
+ static void ntfs_write_delalloc_release(struct inode *inode, loff_t pos,
+ 					loff_t length, ssize_t written,
+ 					unsigned int flags, struct iomap *iomap)
+ {
++	struct ntfs_volume *vol = NTFS_I(inode)->vol;
++
+ 	filemap_invalidate_lock(inode->i_mapping);
++	/*
++	 * A copy that stopped inside a cluster which was a hole leaves the
++	 * rest of that cluster neither written nor zeroed, but writeback
++	 * allocates the whole cluster and writes only the dirty blocks, so
++	 * the old contents of the cluster would show through.
++	 */
++	if (written && iomap->flags & NTFS_IOMAP_F_WAS_HOLE) {
++		loff_t start = pos + written;
++		loff_t end = min_t(loff_t, round_up(start, vol->cluster_size),
++				   i_size_read(inode));
++		int err = 0;
++
++		if (end > start)
++			err = ntfs_dirty_cluster_tail(inode, start, end);
++		if (err) {
++			ntfs_error(vol->sb,
++				   "Failed to zero [%lld, %lld) of inode 0x%llx after a short write: %d",
++				   start, end, NTFS_I(inode)->mft_no, err);
++			NVolSetErrors(vol);
++			/* the write returns the bytes copied; let fsync() see it */
++			mapping_set_error(inode->i_mapping, err);
++		}
++	}
+ 	__ntfs_write_delalloc_release(inode, pos, length, written, flags,
+ 				      iomap);
+ 	filemap_invalidate_unlock(inode->i_mapping);
+diff --git a/fs/ntfs/iomap.h b/fs/ntfs/iomap.h
+index fec8b907c4..25f50744fd 100644
+--- a/fs/ntfs/iomap.h
++++ b/fs/ntfs/iomap.h
+@@ -20,4 +20,5 @@ DECLARE_IOMAP_ITER_NEXT(ntfs_dio_iomap_next);
+ extern const struct iomap_writeback_ops ntfs_writeback_ops;
+ extern const struct iomap_write_ops ntfs_iomap_folio_ops;
+ extern int ntfs_dio_zero_range(struct inode *inode, loff_t offset, loff_t length);
++int ntfs_zero_range_unkillable(struct inode *inode, loff_t pos, loff_t len);
+ #endif /* _LINUX_NTFS_IOMAP_H */
+-- 
+2.56.1
+
+
+From 9a6b78a69289781d061f05fc351f7c9df9af4f39 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Tue, 24 Nov 2026 00:50:19 +0100
+Subject: [PATCH 11/11] ntfs: revalidate a buffered write's mapping after its
+ clusters were allocated
+
+A buffered write turns a hole into an LCN_DELALLOC run in
+->iomap_begin() and copies into the page cache afterwards, with only
+the inode lock held.  A write fault or writeback does not take that
+lock and can allocate the clusters in the meantime.  If the folio the
+write has not reached yet is then written back and reclaimed,
+__iomap_write_begin() still sees IOMAP_DELALLOC and zeroes the parts of
+the block that the write does not cover instead of reading them, and
+data that a write through a shared mapping put there is lost.
+
+Reproducer: block the copy of a write into a hole on a userfaultfd page
+before its second page, store a byte through a shared mapping next to
+where the write ends, sync_file_range() the file and drop the page with
+POSIX_FADV_DONTNEED, then let the copy go on.  The byte reads back as
+zero.
+
+Give the delalloc mapping of a buffered write a validity cookie.
+ntfs_attr_map_cluster() bumps a per-inode count whenever it allocates
+clusters, and ->iomap_valid() calls the mapping stale when the count
+moved and its clusters are no longer all delalloc.  ->iomap_end() then
+releases what was not copied, as for a short write, and the rest of the
+write is mapped again.
+
+Fixes: b041ca562526 ("ntfs: update iomap and address space operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/ntfs/attrib.c |  2 ++
+ fs/ntfs/inode.c  |  1 +
+ fs/ntfs/inode.h  |  3 +++
+ fs/ntfs/iomap.c  | 48 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 54 insertions(+)
+
+diff --git a/fs/ntfs/attrib.c b/fs/ntfs/attrib.c
+index 3de589ca0b..a980198046 100644
+--- a/fs/ntfs/attrib.c
++++ b/fs/ntfs/attrib.c
+@@ -5680,6 +5680,8 @@ int ntfs_attr_map_cluster(struct ntfs_inode *ni, s64 vcn_start, s64 *lcn_start,
+ 	}
+ 	ni->runlist.rl = rl;
+ 	ni->runlist.count = new_rl_count;
++	/* Delalloc mappings of buffered writes in flight go stale. */
++	WRITE_ONCE(ni->alloc_seq, ni->alloc_seq + 1);
+ 
+ 	if (!update_mp) {
+ 		u64 free = atomic64_read(&vol->free_clusters) * 100;
+diff --git a/fs/ntfs/inode.c b/fs/ntfs/inode.c
+index 651427c31f..ba00c09e1b 100644
+--- a/fs/ntfs/inode.c
++++ b/fs/ntfs/inode.c
+@@ -557,6 +557,7 @@ void __ntfs_init_inode(struct super_block *sb, struct ntfs_inode *ni)
+ 	ni->target = NULL;
+ 	ni->linuxflags = 0;
+ 	ni->i_dealloc_clusters = 0;
++	ni->alloc_seq = 0;
+ }
+ 
+ /*
+diff --git a/fs/ntfs/inode.h b/fs/ntfs/inode.h
+index 8c1929bebe..9ccaf55682 100644
+--- a/fs/ntfs/inode.h
++++ b/fs/ntfs/inode.h
+@@ -94,6 +94,8 @@ enum ntfs_inode_mutex_lock_class {
+  *   record. For fake inodes, the real (base) inode to which the attribute
+  *   belongs.
+  * @i_dealloc_clusters: delayed allocated clusters.
++ * @alloc_seq: bumped under the runlist lock whenever clusters are allocated
++ *   for a hole or delalloc run; a buffered write's ->iomap_valid() uses it.
+  * @target: symlink buffer.
+  * @linuxflags: Linux-specific file attributes loaded from the $LINUXFLAGS EA.
+  */
+@@ -144,6 +146,7 @@ struct ntfs_inode {
+ 		struct ntfs_inode *base_ntfs_ino;
+ 	} ext;
+ 	unsigned int i_dealloc_clusters;
++	unsigned int alloc_seq;
+ 	__le32 reparse_tag;
+ 	__le32 reparse_flags;
+ 	char *target;
+diff --git a/fs/ntfs/iomap.c b/fs/ntfs/iomap.c
+index 2ee08fa738..a5727968fa 100644
+--- a/fs/ntfs/iomap.c
++++ b/fs/ntfs/iomap.c
+@@ -79,8 +79,55 @@ static void ntfs_iomap_put_folio(struct inode *inode, loff_t pos,
+ 	folio_put(folio);
+ }
+ 
++/* Never 0: a mapping with no cookie is not checked. */
++static u64 ntfs_alloc_cookie(struct ntfs_inode *ni)
++{
++	return (u64)READ_ONCE(ni->alloc_seq) + 1;
++}
++
++/*
++ * A buffered write maps a hole or delalloc run as delalloc and copies into
++ * the page cache afterwards, without the locks a write fault or writeback
++ * takes to allocate the clusters.  If one of them allocates them meanwhile
++ * and the folio is written back and reclaimed, __iomap_write_begin() would
++ * zero the parts of a block that the write does not cover instead of
++ * reading what a write through a mapping put there.  Every allocation
++ * bumps ni->alloc_seq; when it moved since the mapping was made, the
++ * mapping is still good only if its clusters are all still delalloc.
++ * A stale mapping ends like a short write (->iomap_end() releases what was
++ * not copied) and the rest of the write is mapped again.
++ */
++static bool ntfs_iomap_valid(struct inode *inode, const struct iomap *iomap)
++{
++	struct ntfs_inode *ni = NTFS_I(inode);
++	struct ntfs_volume *vol = ni->vol;
++	struct runlist_element *rl;
++	s64 vcn, end;
++	bool valid = true;
++
++	if (!iomap->validity_cookie ||
++	    iomap->validity_cookie == ntfs_alloc_cookie(ni))
++		return true;
++
++	vcn = ntfs_bytes_to_cluster(vol, iomap->offset);
++	end = ntfs_bytes_to_cluster(vol, round_up(iomap->offset + iomap->length,
++						  vol->cluster_size));
++	down_read(&ni->runlist.lock);
++	rl = __ntfs_attr_find_vcn_nolock(&ni->runlist, vcn);
++	if (IS_ERR(rl))
++		valid = false;
++	for (; valid && vcn < end; rl++) {
++		if (!rl->length || rl->lcn != LCN_DELALLOC)
++			valid = false;
++		vcn = rl->vcn + rl->length;
++	}
++	up_read(&ni->runlist.lock);
++	return valid;
++}
++
+ const struct iomap_write_ops ntfs_iomap_folio_ops = {
+ 	.put_folio = ntfs_iomap_put_folio,
++	.iomap_valid = ntfs_iomap_valid,
+ };
+ 
+ static int ntfs_read_iomap_begin_resident(struct inode *inode, loff_t offset, loff_t length,
+@@ -468,6 +515,7 @@ static int ntfs_write_simple_iomap_begin_non_resident(struct inode *inode, loff_
+ 			ni->runlist.count = new_rl_count;
+ 			ni->i_dealloc_clusters += max_clu_count;
+ 		}
++		iomap->validity_cookie = ntfs_alloc_cookie(ni);
+ 		up_write(&ni->runlist.lock);
+ 		mutex_unlock(&mrec_ni->mrec_lock);
+ 
+-- 
+2.56.1
+
