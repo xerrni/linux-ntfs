@@ -7,7 +7,12 @@
  * zeroes (not the old contents of the reused clusters), also after fsync
  * and drop_caches.
  *
- * Usage: killed_short_write FILE CLUSTER_SIZE
+ * With "sync" as the third argument, the parent writes back the first page
+ * of the write with sync_file_range() while the copy is blocked, before the
+ * kill: writeback then allocates the write's delalloc clusters, so the
+ * zeroing after the kill finds them no longer delalloc.
+ *
+ * Usage: killed_short_write FILE CLUSTER_SIZE [sync]
  * Exit status 0 when the cluster reads back right, 1 on wrong data, 2 on
  * a setup error. Needs root (userfaultfd for kernel-mode faults).
  */
@@ -63,7 +68,7 @@ int main(int argc, char **argv)
 	pid_t pid;
 	size_t i;
 
-	if (argc != 3)
+	if (argc < 3 || argc > 4 || (argc == 4 && strcmp(argv[3], "sync")))
 		return 2;
 	cs = atol(argv[2]);
 	size = 32 * cs;
@@ -120,6 +125,14 @@ int main(int argc, char **argv)
 	pfd.events = POLLIN;
 	if (poll(&pfd, 1, 10000) != 1 || read(uffd, &msg, sizeof(msg)) != sizeof(msg))
 		die("waiting for the fault");
+	if (argc == 4) {
+		alarm(60);	/* a hang here fails the test instead of the VM */
+		if (sync_file_range(fd, off, pg, SYNC_FILE_RANGE_WAIT_BEFORE |
+				    SYNC_FILE_RANGE_WRITE |
+				    SYNC_FILE_RANGE_WAIT_AFTER))
+			die("sync_file_range");
+		alarm(0);
+	}
 	kill(pid, SIGKILL);
 	waitpid(pid, &status, 0);
 	if (!WIFSIGNALED(status))
