@@ -4,6 +4,7 @@ tests/killed_write_mmap
 tests/stale_write_mapping
 tests/aio_dio_partial
 tests/syz_iomap_iter
+tests/readahead_past_runlist
 __pycache__/
 *.pyc
 repro-out/
