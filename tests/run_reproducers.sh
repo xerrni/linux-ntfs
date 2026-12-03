@@ -33,7 +33,7 @@ if [ $# = 0 ]; then
 	others=()
 	for p in "$here"/{delalloc_*,short_copy_stale,short_write_size,slab_cache_names}.sh \
 		"$here"/{sparse_cu_*,fstests_batch,ntfs_compressed_*,fsx_parallel}.sh \
-		"$here"/{killed_short_write,killed_write_mmap,keep_size_short_write}.sh \
+		"$here"/{killed_short_write,killed_short_write_wb,killed_write_mmap,keep_size_short_write}.sh \
 		"$here"/{stale_write_mapping,aio_dio_partial,mkwrite_past_init}.sh \
 		"$here"/readahead_past_runlist.sh; do
 		s=${p##*/}
