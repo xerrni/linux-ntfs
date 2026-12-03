@@ -10,8 +10,8 @@
  *
  * MODE truncate: ftruncate() to 8 MiB and back to 64 KiB.
  * MODE shortwrite: a buffered pwrite() of 8 MiB at 64 KiB whose source has
- * only 256 KiB readable; the short write's rollback shrinks the file, then
- * ftruncate() to 64 KiB.
+ * only 256 KiB readable, again and again; only the short write's rollback
+ * shrinks the file (since "ntfs: trim the sizes after a short write").
  *
  * Prints the number of rounds.  The guest script looks for the warning.
  */
@@ -82,12 +82,15 @@ int main(int argc, char **argv)
 	for (i = 0; i < 2; i++)
 		pthread_create(&t[i], NULL, reader, NULL);
 	while (time(NULL) < end) {
-		if (shortwrite)
+		if (shortwrite) {
+			/* its rollback shrinks the file */
 			pwrite(fd, buf, BIG - SMALL, SMALL);
-		else if (ftruncate(fd, BIG))
-			perror("ftruncate up");
-		if (ftruncate(fd, SMALL))
-			perror("ftruncate down");
+		} else {
+			if (ftruncate(fd, BIG))
+				perror("ftruncate up");
+			if (ftruncate(fd, SMALL))
+				perror("ftruncate down");
+		}
 		rounds++;
 	}
 	stop = 1;
