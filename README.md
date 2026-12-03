@@ -111,6 +111,7 @@ its usage with `--help`.
 | aio_dio_partial | an O_DIRECT write into reserved clusters that fails part way (source unmapped), asynchronous and synchronous, leaves no old disk contents readable |
 | delalloc_accounting | free space reported by statfs() while delayed allocations are pending, after truncate, unlink and remount |
 | delalloc_alloc_failure | a cluster allocation that fails with ENOMEM keeps other files' delalloc reservations |
+| delalloc_leak_edges | a failed write releases its reservation also when iomap hands a clean cluster at EOF over in two parts (1 KiB and 2 KiB clusters) and when its rollback drops a zeroed cluster below a KEEP_SIZE preallocation |
 | delalloc_failed_write | a failed buffered write into a hole releases its reservation |
 | delalloc_partial_fail | a failed unaligned write into a hole leaves at most its two zeroed edge clusters allocated, also with 1 KiB and 2 KiB clusters, and no old data |
 | delalloc_st_blocks | st_blocks with delayed allocation matches what it is after writeback and remount |
@@ -121,6 +122,7 @@ its usage with `--help`.
 | short_write_size | a write that runs out of space does not leave the file size past the bytes written |
 | keep_size_short_write | a short write keeps space preallocated with FALLOC_FL_KEEP_SIZE |
 | killed_short_write | a writer killed by SIGKILL during its copy (userfaultfd) leaves zeroes, not old data |
+| killed_short_write_wb | the same with writeback of the write's first page while the copy is blocked, so the write's clusters are allocated before the kill |
 | killed_write_mmap | a killed writer on a file with data past its initialized size, with a shared mapping made meanwhile: neither old data nor the mapped page's data lost |
 | stale_write_mapping | a buffered write whose delalloc mapping was allocated and its page reclaimed while its copy was blocked keeps a byte stored meanwhile through a shared mapping |
 | stale_wb_race | writeback does not write through a mapping cached before collapse/insert range, punch hole or truncate |
