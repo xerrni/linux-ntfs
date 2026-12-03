@@ -9,6 +9,7 @@ aio_dio_partial pass
 delalloc_accounting fail
 delalloc_alloc_failure fail
 delalloc_failed_write fail
+delalloc_leak_edges fail
 delalloc_partial_fail fail
 delalloc_st_blocks fail
 delalloc_tail_zero_failure fail
@@ -20,6 +21,7 @@ fsx_parallel pass
 hole_fill_stale fail
 keep_size_short_write pass
 killed_short_write pass
+killed_short_write_wb fail
 killed_write_mmap pass
 mkwrite_past_init fail
 ntfs_compressed_dir fail
