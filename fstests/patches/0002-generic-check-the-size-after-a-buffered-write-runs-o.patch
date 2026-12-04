@@ -1,4 +1,4 @@
-From 23daafc67caecebef30861fb2b84e33568e72c2a Mon Sep 17 00:00:00 2001
+From 0f24730eba1657b2073b6d077cf4408efb08dd05 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 25 Nov 2026 00:13:30 +0100
 Subject: [PATCH 2/4] generic: check the size after a buffered write runs out

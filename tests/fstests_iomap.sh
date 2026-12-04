@@ -7,7 +7,7 @@
 # the fast kernel). Sections: xfs_1k and xfs_4k (mkfs.xfs -b size=1024 and
 # 4096), ext4_1k and ext4_4k (mkfs.ext4 -b 1024 and 4096, mounted with
 # buffered_iomap: without it ext4 does not use iomap for buffered writes),
-# btrfs_4k (mkfs.btrfs -s 4096).
+# btrfs_4k (mkfs.btrfs -s 4096, mounted with nodiscard).
 # Tests: the quick tests of generic/ and of the file system's own directory
 # in the groups rw, punch, prealloc, enospc, mmap, quota, zero, collapse and
 # insert, without those also in a group that does not reach buffered writes
@@ -145,7 +145,9 @@ for sec in $SECTIONS; do
 	xfs_4k) fs=xfs; mkfs="-b size=4096"; mnt="" ;;
 	ext4_1k) fs=ext4; mkfs="-b 1024"; mnt="-o buffered_iomap" ;;
 	ext4_4k) fs=ext4; mkfs="-b 4096"; mnt="-o buffered_iomap" ;;
-	btrfs_4k) fs=btrfs; mkfs="-s 4096"; mnt="" ;;
+	# btrfs turns on discard=async on the non-rotational loop devices,
+	# and generic/818 does not run with discard
+	btrfs_4k) fs=btrfs; mkfs="-s 4096"; mnt="-o nodiscard" ;;
 	esac
 	cat > /mnt/xfstests/local.config <<EOF
 [$sec]

@@ -1,4 +1,4 @@
-From 1591bd49f07039b966dacd1305e111dca571e0f3 Mon Sep 17 00:00:00 2001
+From c3ac2950c154db32872c126637e26fd3b9b0b5d4 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 25 Nov 2026 00:13:30 +0100
 Subject: [PATCH 1/4] common: add support for the ntfs driver
