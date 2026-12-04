@@ -16,6 +16,7 @@
  * Prints the number of rounds.  The guest script looks for the warning.
  */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -83,8 +84,10 @@ int main(int argc, char **argv)
 		pthread_create(&t[i], NULL, reader, NULL);
 	while (time(NULL) < end) {
 		if (shortwrite) {
-			/* its rollback shrinks the file */
-			pwrite(fd, buf, BIG - SMALL, SMALL);
+			/* its rollback shrinks the file; short or EFAULT */
+			if (pwrite(fd, buf, BIG - SMALL, SMALL) < 0 &&
+			    errno != EFAULT)
+				perror("pwrite short");
 		} else {
 			if (ftruncate(fd, BIG))
 				perror("ftruncate up");
