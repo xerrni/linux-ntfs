@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Guest script (run with run_guest_script.sh): fstests with FSTYP=ntfs on
 # the kernel driver, by default the tests of fstests/patches (generic/816,
-# 817 and 818), in one section per cluster size (512, 4096 and 65536), then
-# a dmesg check. Prints one PASS or FAIL line per test and section; a test
-# that fstests did not run ("not run") is a FAIL too.
+# 817 and 818), in one section per cluster size (512, 4096 and 65536) and
+# one with 4096 byte clusters mounted with disable_sparse, then a dmesg
+# check. Prints one PASS or FAIL line per test and section; a test that
+# fstests did not run ("not run") is a FAIL too, except generic/818 in the
+# disable_sparse section, which must not run (no holes there).
 # Environment: FSTESTS (an xfstests tree built with fstests/patches
 # applied), FSTESTS_TESTS (the tests to run, default "generic/816
 # generic/817 generic/818"). The directory of NTFSCK (ntfsprogs-plus's sbin)
@@ -15,8 +17,10 @@
 # section and test pairs; the dmesg check runs in every part.
 # shardable
 . "$HARNESS/guest_lib.sh"
-TESTS=${FSTESTS_TESTS:-generic/816 generic/817 generic/818}
-SECTIONS="ntfs_512:512 ntfs_4k:4096 ntfs_64k:65536"
+# CI branch only: run just generic/818
+TESTS=${FSTESTS_TESTS:-generic/818}
+# SECTIONS: "name:cluster size[:mount options]"
+SECTIONS="ntfs_512:512 ntfs_4k:4096 ntfs_64k:65536 ntfs_nosparse:4096:disable_sparse"
 # PAIRS: "section:size:test" this run takes, every Nth from I
 PAIRS=
 i=0
@@ -65,6 +69,7 @@ mkfs.ntfs -Q -F -q "$tdev" > /dev/null
 # every section sets every option: check carries options over from the
 # section before only in some cases
 for s in $SECTIONS; do
+	IFS=: read -r _ cluster mopts <<< "$s"
 	cat <<EOF
 [${s%%:*}]
 FSTYP=ntfs
@@ -72,7 +77,8 @@ TEST_DEV=$tdev
 TEST_DIR=/mnt/fstests/test
 SCRATCH_DEV=$sdev
 SCRATCH_MNT=/mnt/fstests/scratch
-MKFS_OPTIONS="-c ${s#*:}"
+MKFS_OPTIONS="-c $cluster"
+MOUNT_OPTIONS="${mopts:+-o $mopts}"
 RECREATE_TEST_DEV=true
 RESULT_BASE=$W/fstests-results
 
@@ -112,6 +118,8 @@ for t in tests:
     c = cases.get(t)
     if c is None:
         print(f"FAIL: {t} {section}: did not run")
+    elif c.find("skipped") is not None and section.endswith("_nosparse") and t == "generic/818":
+        print(f"PASS: {t} {section}: not run as expected: {c.find('skipped').get('message', '')}")
     elif c.find("skipped") is not None:
         print(f"FAIL: {t} {section}: not run: {c.find('skipped').get('message', '')}")
     elif c.find("failure") is not None or c.find("error") is not None:

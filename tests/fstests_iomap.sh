@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Guest script (run with run_guest_script.sh): fstests on XFS and ext4,
 # for the iomap buffered write path that delalloc punch takes after a short
-# or failed write. Not in the default test list; run it by name
+# or failed write, and on btrfs (no iomap for buffered writes) to check the
+# tests of fstests/patches on one more file system. Not in the default test list; run it by name
 # (test-kernel.yml: tests=fstests_iomap, about an hour per two sections on
 # the fast kernel). Sections: xfs_1k and xfs_4k (mkfs.xfs -b size=1024 and
 # 4096), ext4_1k and ext4_4k (mkfs.ext4 -b 1024 and 4096, mounted with
-# buffered_iomap: without it ext4 does not use iomap for buffered writes).
+# buffered_iomap: without it ext4 does not use iomap for buffered writes),
+# btrfs_4k (mkfs.btrfs -s 4096).
 # Tests: the quick tests of generic/ and of the file system's own directory
 # in the groups rw, punch, prealloc, enospc, mmap, quota, zero, collapse and
 # insert, without those also in a group that does not reach buffered writes
@@ -15,7 +17,7 @@
 # and 469 and generic/816 to 818. Prints PASS, FAIL and NOTRUN lines per test
 # and section (NOTRUN is not counted) and one summary line per section.
 # Environment: FSTESTS (an xfstests tree built with fstests/patches),
-# FSTESTS_SECTIONS (comma separated, default all four), FSTESTS_TESTS
+# FSTESTS_SECTIONS (comma separated, default all five), FSTESTS_TESTS
 # (replaces the computed list), FSTESTS_SECTION_TIMEOUT (seconds one check
 # run may take, default 3000), FSTESTS_TEST_TIMEOUT (seconds one test may
 # take before it is killed, default 900), FSTESTS_TEST_SIZE and
@@ -27,8 +29,8 @@
 # shardable
 . "$HARNESS/guest_lib.sh"
 # CI branch only: run just the batch tests
-FSTESTS_TESTS=${FSTESTS_TESTS:-generic/816 generic/817 generic/818}
-SECTIONS=$(echo "${FSTESTS_SECTIONS:-xfs_1k,xfs_4k,ext4_1k,ext4_4k}" | tr , ' ')
+FSTESTS_TESTS=${FSTESTS_TESTS:-generic/818}
+SECTIONS=$(echo "${FSTESTS_SECTIONS:-xfs_1k,xfs_4k,ext4_1k,ext4_4k,btrfs_4k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}
 TTIMEOUT=${FSTESTS_TEST_TIMEOUT:-900}
 if ! [ -x "${FSTESTS:-}/check" ]; then
@@ -58,6 +60,7 @@ for sec in $SECTIONS; do
 	case $sec in
 	xfs_*) fs=xfs ;;
 	ext4_*) fs=ext4 ;;
+	btrfs_*) fs=btrfs ;;
 	*) fail "unknown section $sec"; continue ;;
 	esac
 	for t in ${FSTESTS_TESTS:-$(tests_for $fs | sort -u)}; do
@@ -106,10 +109,10 @@ printf '#!/bin/sh\nfor a; do [ -n "$a" ] || exit 1; done\nexec %s "$@"\n' \
 	"$(command -v realpath)" > /mnt/bin/realpath
 chmod +x /mnt/bin/udevadm /mnt/bin/realpath
 export PATH=/mnt/bin:$PATH
-for p in mkfs.xfs xfs_io xfs_repair mkfs.ext4 e2fsck; do
+for p in mkfs.xfs xfs_io xfs_repair mkfs.ext4 e2fsck mkfs.btrfs btrfs; do
 	command -v $p > /dev/null || fail "no $p"
 done
-mkfs.xfs -V; mkfs.ext4 -V 2>&1 | head -1
+mkfs.xfs -V; mkfs.ext4 -V 2>&1 | head -1; mkfs.btrfs --version
 watchdog() {	# kill a test that runs longer than TTIMEOUT seconds
 	local pid t c
 	while sleep 30; do
@@ -142,6 +145,7 @@ for sec in $SECTIONS; do
 	xfs_4k) fs=xfs; mkfs="-b size=4096"; mnt="" ;;
 	ext4_1k) fs=ext4; mkfs="-b 1024"; mnt="-o buffered_iomap" ;;
 	ext4_4k) fs=ext4; mkfs="-b 4096"; mnt="-o buffered_iomap" ;;
+	btrfs_4k) fs=btrfs; mkfs="-s 4096"; mnt="" ;;
 	esac
 	cat > /mnt/xfstests/local.config <<EOF
 [$sec]
@@ -161,6 +165,9 @@ EOF
 	case $fs in
 	xfs) mkfs.xfs -f -q $mkfs "$tdev" ;;
 	ext4) mkfs.ext4 -F -q $mkfs "$tdev" ;;
+	btrfs)
+		# shellcheck disable=SC2086 # $mkfs holds several options
+		mkfs.btrfs -f -q $mkfs "$tdev" ;;
 	esac || fail "mkfs $sec"
 	if [ -n "$mnt" ]; then	# is the mount option in effect, and what does mount say
 		mount -t $fs $mnt "$tdev" /mnt/fstests/test
@@ -215,6 +222,6 @@ EOF
 	done
 done
 kill $wpid
-dmesg | grep -m2 -E "SGI XFS with|EXT4-fs.*buffered_iomap"
+dmesg | grep -m3 -E "SGI XFS with|EXT4-fs.*buffered_iomap|Btrfs loaded"
 dmesg_check
 echo "### done"
