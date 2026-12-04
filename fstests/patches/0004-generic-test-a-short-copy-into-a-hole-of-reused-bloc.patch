@@ -1,4 +1,4 @@
-From 46be8866f6a9b7fd826776d88327ad1dcefb0aff Mon Sep 17 00:00:00 2001
+From 9113ce643a818ffbf0ab05c856670a4d35b21949 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 25 Nov 2026 00:13:31 +0100
 Subject: [PATCH 4/4] generic: test a short copy into a hole of reused blocks
@@ -26,22 +26,28 @@ have held data. The test does not run when online discard is on, as
 discard may zero the freed blocks. It reads the options the filesystem
 is mounted with, as some filesystems turn discard on by default.
 
+The test does not run either when truncating the file up leaves no hole
+where it writes, as on ntfs mounted with disable_sparse, or when the
+write fails with EFAULT instead of copying the readable part of the
+buffer, as on btrfs, which faults in the source buffer up to the end of
+its largest folio before it copies anything.
+
 Link: https://lore.kernel.org/all/20261130-b4-ntfs-delalloc-fixes-v3-0-874d34a6f1fe@proton.me/
 Reviewed-by: Baolin Liu <liubaolin@kylinos.cn>
 Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
- tests/generic/818     | 117 ++++++++++++++++++++++++++++++++++++++++++
+ tests/generic/818     | 135 ++++++++++++++++++++++++++++++++++++++++++
  tests/generic/818.out |   2 +
- 2 files changed, 119 insertions(+)
+ 2 files changed, 137 insertions(+)
  create mode 100755 tests/generic/818
  create mode 100644 tests/generic/818.out
 
 diff --git a/tests/generic/818 b/tests/generic/818
 new file mode 100755
-index 00000000..e894b778
+index 00000000..0bf97cd7
 --- /dev/null
 +++ b/tests/generic/818
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,135 @@
 +#! /bin/bash
 +# SPDX-License-Identifier: GPL-2.0
 +# Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
@@ -59,7 +65,9 @@ index 00000000..e894b778
 +# its size so that its old blocks are free again, write its last byte, and
 +# write two and a half blocks at a block boundary from a buffer with only part
 +# of it readable.  After an fsync and a remount the file must hold the bytes
-+# the write returned and zeroes around them.
++# the write returned and zeroes around them.  The test does not run where the
++# truncate leaves no hole, or where the write fails with EFAULT instead of
++# copying the readable part of the buffer.
 +#
 +. ./common/preamble
 +_begin_fstest auto quick rw
@@ -135,10 +143,26 @@ index 00000000..e894b778
 +	$XFS_IO_PROG -f -c "pwrite -q -S 0xab 0 $size" -c fsync \
 +		-c "truncate 0" -c "truncate $size" \
 +		-c "pwrite -q -S 0x01 $((size - 1)) 1" "$file"
++	# The write must go into a hole.  A filesystem that allocates blocks
++	# when a file grows (ntfs mounted with disable_sparse) cannot do that.
++	# shellcheck disable=SC2016 # $1 and $2 are awk fields
++	data=$($XFS_IO_PROG -c "seek -d $off" "$file" | \
++		$AWK_PROG '$1 == "DATA" { print $2 }')
++	case $data in
++	EOF) ;;
++	'' | *[!0-9]*) _notrun "SEEK_DATA does not work on $FSTYP" ;;
++	*) [ "$data" -ge $((off + len)) ] || \
++		_notrun "truncating a file up leaves no hole on $FSTYP" ;;
++	esac
 +	written=$("$here/src/pwrite-short-copy" "$file" "$off" "$len" \
 +		"$copy") || _fail "pwrite-short-copy failed"
 +	msg="copy $copy: write of $len bytes at $off returned $written"
 +	echo "$msg" >> "$seqres.full"
++	# btrfs faults in the source buffer up to the end of the largest folio
++	# the write can use (2 MiB) before it copies anything, so the write
++	# fails with EFAULT (-14) and there is no short copy to test.
++	[ "$written" = -14 ] && \
++		_notrun "a write from a partly unreadable buffer fails with EFAULT"
 +	# The first $copy bytes of the buffer are readable, so the write must
 +	# store some of them and stop at the first unreadable byte.
 +	if [ "$written" -le 0 ] || [ "$written" -gt "$copy" ]; then
