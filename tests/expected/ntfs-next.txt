@@ -1,9 +1,10 @@
 # Expected results of tests/run_reproducers.sh on linkinjeon/ntfs.git
 # ntfs-next without any fix series, debug kernel from vm/build_kernel.sh,
 # DMESG_IGNORE='slab_common.c:111' (the boot-time duplicate slab name warning
-# that slab_cache_names checks on its own). Checked at ntfs-next 329758f9d73b
-# ("ntfs: trim the sizes after a short write"), which made aio_dio_partial,
-# keep_size_short_write, killed_write_mmap and short_write_size pass.
+# that slab_cache_names checks on its own). Checked at ntfs-next 94ebffe9b5d7
+# (run 47402199449). "ntfs: trim the sizes after a short write" made
+# aio_dio_partial, keep_size_short_write, killed_write_mmap and
+# short_write_size pass.
 # Format: test name, then pass or fail.
 aio_dio_partial pass
 delalloc_accounting fail
@@ -25,8 +26,8 @@ killed_short_write_wb fail
 killed_write_mmap pass
 mkwrite_past_init fail
 # readahead_past_runlist: the read mapping past the end of the runlist; fixed
-# by "ntfs: map a hole past the end of the runlist in read iomap_begin".
-readahead_past_runlist fail
+# in ntfs-next by "ntfs: map a read past the end of the runlist as a hole".
+readahead_past_runlist pass
 ntfs_compressed_dir fail
 ntfs_compressed_frag_write fail
 ntfs_compressed_stages fail
