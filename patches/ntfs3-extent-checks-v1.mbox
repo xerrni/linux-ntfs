@@ -1,0 +1,139 @@
+From 385c2c62f90edd0420af3801f4ad0537fe7f7b78 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 14 Nov 2026 12:18:51 +0100
+Subject: [PATCH 1/2] fs/ntfs3: do not bound the vcns of later attribute
+ segments by the volume
+
+Since commit 20fd9f64c005 ("fs/ntfs3: reject out-of-range evcn in
+mi_enum_attr()"), mi_enum_attr() refuses a non-resident attribute
+segment whose end vcn lies past the end of the volume unless the segment
+itself is flagged sparse or compressed. Only the first segment reliably
+carries those flags, though. ntfs-3g copies the attribute's current
+flags into a new segment and, when the attribute later becomes sparse,
+updates only the first one; the ntfs driver creates every later segment
+with flags 0. A file that was written densely until it needed an
+attribute list and was then extended past a hole therefore has a sparse
+first segment and normal later segments whose vcns exceed the number of
+clusters of the volume, and ntfs3 now marks such a file bad:
+
+  ntfs3(loop0): ino=7016, mi_enum_attr
+
+and every read returns -EINVAL, although ntfs-3g, the ntfs driver and
+ntfsck handle the file fine.
+
+Keep the volume bound for the first segment of a normal attribute. A
+later segment that is not flagged sparse or compressed may still belong
+to a sparse attribute, so bound its end vcn by the largest sparse file
+(sbi->maxbytes_sparse) instead. That still rejects a malformed evcn
+close to U64_MAX, also with CONFIG_NTFS3_64BIT_CLUSTER, so the
+"evcn + 1" wraparound stays defused.
+
+Reproduced on a 64 MiB volume with 512-byte clusters and fragmented free
+space: ntfs-3g writes 2 MiB densely into a new file (three MFT records)
+and then one byte at 200 MiB.
+
+Fixes: 20fd9f64c005 ("fs/ntfs3: reject out-of-range evcn in mi_enum_attr()")
+Cc: stable@vger.kernel.org
+---
+ fs/ntfs3/record.c | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/fs/ntfs3/record.c b/fs/ntfs3/record.c
+index d7785f9e8e..7669db5314 100644
+--- a/fs/ntfs3/record.c
++++ b/fs/ntfs3/record.c
+@@ -316,9 +316,12 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
+ 	 * clusters) and must be accepted: "svcn > evcn + 1" tolerates it,
+ 	 * since "(u64)-1 + 1" is 0 and "0 > 0" is false.
+ 	 *
+-	 * For a non-empty attribute evcn is a cluster index and must lie
+-	 * within the volume (sbi->used.bitmap.nbits, set up in
+-	 * ntfs_init_from_boot() before any caller of mi_enum_attr() runs).
++	 * For a non-empty attribute evcn is a cluster index.  The first
++	 * segment of a normal attribute must lie within the volume
++	 * (sbi->used.bitmap.nbits, set up in ntfs_init_from_boot() before
++	 * any caller of mi_enum_attr() runs); later segments only by the
++	 * largest sparse file, sparse or compressed attributes only by the
++	 * width of a cluster number.
+ 	 * Bounding evcn also prevents a malformed value close to U64_MAX
+ 	 * from slipping through the near-wrap "evcn + 1" upper bound.
+ 	 */
+@@ -336,6 +339,17 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
+ 		if (evcn != U64_MAX && evcn >= (1ull << 32))
+ 			goto out;
+ #endif
++	} else if (svcn) {
++		/*
++		 * Later segment.  Only the first segment reliably says whether
++		 * the attribute is sparse.  ntfs-3g and the ntfs driver leave
++		 * the flags of segments created before the attribute became
++		 * sparse as they were, so the vcns may lie past the end of the
++		 * volume, but not past the largest sparse file.
++		 */
++		if (evcn > ((mi->sbi->maxbytes_sparse - 1) >>
++			    mi->sbi->cluster_bits))
++			goto out;
+ 	} else {
+ 		/* Check out of volume for normal attribute. */
+ 		if (evcn != U64_MAX && evcn >= mi->sbi->used.bitmap.nbits)
+-- 
+2.56.1
+
+
+From b57327a9b929de8c4e13c7daff83b6d0d462df23 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 14 Nov 2026 12:19:51 +0100
+Subject: [PATCH 2/2] fs/ntfs3: do not require compression unit 0 in later
+ attribute segments
+
+mi_enum_attr() requires the compression unit of every non-resident
+attribute segment except the first one of a sparse or compressed
+attribute to be 0. ntfs-3g (libntfs ntfs_non_resident_attr_record_add())
+writes the standard compression unit (4) into every segment of a
+compressed attribute, so a compressed file whose runs no longer fit in
+one MFT record cannot be read by ntfs3:
+
+  ntfs3(loop0): ino=7011, mi_enum_attr
+
+and every read returns -EINVAL, while ntfs-3g, the ntfs driver and
+ntfsck read and check the file fine. Before commit 2afd4d267e6d
+("fs/ntfs3: Mark inode as bad as soon as error detected in
+mi_enum_attr()") the segment was silently skipped instead.
+
+ntfs3 never uses the compression unit of a later segment.
+attr_is_frame_compressed() and the other users take it from the first
+segment. Check it only in the first segment of an attribute that is
+neither sparse nor compressed.
+
+Reproduced on a 64 MiB volume with 512-byte clusters and fragmented free
+space: ntfs-3g writes a 3 MB compressible file into a compressed
+directory; its $DATA takes three MFT records, all with compression unit
+4.
+
+Fixes: 4342306f0f0d ("fs/ntfs3: Add file operations and implementation")
+Cc: stable@vger.kernel.org
+---
+ fs/ntfs3/record.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/fs/ntfs3/record.c b/fs/ntfs3/record.c
+index 7669db5314..16c22e2bb0 100644
+--- a/fs/ntfs3/record.c
++++ b/fs/ntfs3/record.c
+@@ -381,7 +381,12 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
+ 		if (tot_size > alloc_size)
+ 			goto out;
+ 	} else {
+-		if (attr->nres.c_unit)
++		/*
++		 * Only the compression unit of the first segment is used.
++		 * ntfs-3g also stores it in the later segments of a compressed
++		 * attribute, so do not insist on 0 there.
++		 */
++		if (!svcn && attr->nres.c_unit)
+ 			goto out;
+ 
+ 		if (alloc_size > mi->sbi->volume.size)
+-- 
+2.56.1
+
