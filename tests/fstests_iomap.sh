@@ -35,8 +35,9 @@
 # each, stopping at the first failure so that its logs and metadata image stay.
 # btrfs/901-905 are btrfs/232 with one group of fsstress operations each
 # (truncate, zero range, clone/dedupe, punch/insert/collapse, copy/splice),
-# 906 only the common operations; one per shard.
-FSTESTS_TESTS=${FSTESTS_TESTS:-$(printf 'btrfs/90%s ' 1 2 3 4 5 1 2 3 4 5 1 2 3 4 5 6)}
+# 906 only the common operations; 907-909 dontcache writes, setattr and
+# other writes; 910 all operations as 232; one per shard.
+FSTESTS_TESTS=${FSTESTS_TESTS:-$(printf 'btrfs/9%s ' 07 08 09 10 07 08 09 10 07 08 09 10 07 08 09 10)}
 FSTESTS_ITER=${FSTESTS_ITER:-12}
 SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}

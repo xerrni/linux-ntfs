@@ -1,0 +1,348 @@
+From 5961870bd829a320dae6c9ce52598027edb14f63 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 5 Dec 2026 21:36:22 +0100
+Subject: [PATCH] btrfs: more 232 variants: dontcache writes, setattr, other
+ writes, all ops (CI diagnosis only)
+
+---
+ tests/btrfs/907     | 66 +++++++++++++++++++++++++++++++++++++++++++++
+ tests/btrfs/907.out |  2 ++
+ tests/btrfs/908     | 66 +++++++++++++++++++++++++++++++++++++++++++++
+ tests/btrfs/908.out |  2 ++
+ tests/btrfs/909     | 66 +++++++++++++++++++++++++++++++++++++++++++++
+ tests/btrfs/909.out |  2 ++
+ tests/btrfs/910     | 66 +++++++++++++++++++++++++++++++++++++++++++++
+ tests/btrfs/910.out |  2 ++
+ 8 files changed, 272 insertions(+)
+ create mode 100755 tests/btrfs/907
+ create mode 100644 tests/btrfs/907.out
+ create mode 100755 tests/btrfs/908
+ create mode 100644 tests/btrfs/908.out
+ create mode 100755 tests/btrfs/909
+ create mode 100644 tests/btrfs/909.out
+ create mode 100755 tests/btrfs/910
+ create mode 100644 tests/btrfs/910.out
+
+diff --git a/tests/btrfs/907 b/tests/btrfs/907
+new file mode 100755
+index 00000000..b29492d0
+--- /dev/null
++++ b/tests/btrfs/907
+@@ -0,0 +1,66 @@
++#! /bin/bash
++# shellcheck disable=SC1091,SC2006,SC2034,SC2086,SC2154 # copy of btrfs/232 for a CI diagnosis, never sent
++# SPDX-License-Identifier: GPL-2.0
++# Copyright (c) 2021 SUSE Linux Products GmbH. All Rights Reserved.
++#
++# FS QA Test 232
++#
++# Test that performing io and exhausting qgroup limit won't deadlock. This
++# exercises issues fixed by the following kernel commits:
++#
++# 4f6a49de64fd ("btrfs: unlock extents in btrfs_zero_range in case of quota
++# reservation errors")
++# 4d14c5cde5c2 ("btrfs: don't flush from btrfs_delayed_inode_reserve_metadata")
++#
++. ./common/preamble
++_begin_fstest auto quick qgroup limit
++
++. ./common/filter
++
++writer()
++{
++	# Wait for running fsstress subcommand before exitting so that
++	# mountpoint is not busy when we try to unmount it.
++	trap "wait; exit" SIGTERM
++
++	while true; do
++		args=`_scale_fsstress_args -z -f creat=4 -f mkdir=1 -f write=8 -f dwrite=4 -f awrite=2 -f writev=2 -f mwrite=2 -f fsync=1 -f sync=1 -f fallocate=2 -f read=1 -f write_dontcache=8 -p 20 -n 1000 -d $SCRATCH_MNT/stressdir`
++		# CI diagnosis of "nbytes wrong": log every fsstress operation
++		echo "=== fsstress $args" >> "$seqres.fsstress.log"
++		# shellcheck disable=SC2086 # option lists, split on purpose
++		$FSSTRESS_PROG $FSSTRESS_AVOID -v $args >> "$seqres.fsstress.log" 2>&1
++	done
++}
++
++
++# This test requires specific data space usage, skip if we have compression
++# enabled.
++_require_no_compress
++
++_require_scratch_size $((2 * 1024 * 1024))
++_scratch_mkfs > /dev/null 2>&1
++rm -f "$seqres.fsstress.log"
++_scratch_mount
++
++_pwrite_byte 0xcd 0 900m $SCRATCH_MNT/file >> $seqres.full
++# Make sure the data reach disk so later qgroup scan can see it
++sync
++
++$BTRFS_UTIL_PROG quota enable $SCRATCH_MNT
++_qgroup_rescan $SCRATCH_MNT >> $seqres.full
++# set the limit to 1 g, leaving us just 100mb of slack space
++$BTRFS_UTIL_PROG qgroup limit 1G 0/5 $SCRATCH_MNT
++
++writer &
++writer_pid=$!
++
++# Give time for the background thread to generate some load
++sleep 30
++
++kill $writer_pid
++wait
++
++# success, all done
++echo "Silence is golden"
++status=0
++exit
+diff --git a/tests/btrfs/907.out b/tests/btrfs/907.out
+new file mode 100644
+index 00000000..e25f6903
+--- /dev/null
++++ b/tests/btrfs/907.out
+@@ -0,0 +1,2 @@
++QA output created by 907
++Silence is golden
+diff --git a/tests/btrfs/908 b/tests/btrfs/908
+new file mode 100755
+index 00000000..0cd860c5
+--- /dev/null
++++ b/tests/btrfs/908
+@@ -0,0 +1,66 @@
++#! /bin/bash
++# shellcheck disable=SC1091,SC2006,SC2034,SC2086,SC2154 # copy of btrfs/232 for a CI diagnosis, never sent
++# SPDX-License-Identifier: GPL-2.0
++# Copyright (c) 2021 SUSE Linux Products GmbH. All Rights Reserved.
++#
++# FS QA Test 232
++#
++# Test that performing io and exhausting qgroup limit won't deadlock. This
++# exercises issues fixed by the following kernel commits:
++#
++# 4f6a49de64fd ("btrfs: unlock extents in btrfs_zero_range in case of quota
++# reservation errors")
++# 4d14c5cde5c2 ("btrfs: don't flush from btrfs_delayed_inode_reserve_metadata")
++#
++. ./common/preamble
++_begin_fstest auto quick qgroup limit
++
++. ./common/filter
++
++writer()
++{
++	# Wait for running fsstress subcommand before exitting so that
++	# mountpoint is not busy when we try to unmount it.
++	trap "wait; exit" SIGTERM
++
++	while true; do
++		args=`_scale_fsstress_args -z -f creat=4 -f mkdir=1 -f write=8 -f dwrite=4 -f awrite=2 -f writev=2 -f mwrite=2 -f fsync=1 -f sync=1 -f fallocate=2 -f read=1 -f setattr=4 -p 20 -n 1000 -d $SCRATCH_MNT/stressdir`
++		# CI diagnosis of "nbytes wrong": log every fsstress operation
++		echo "=== fsstress $args" >> "$seqres.fsstress.log"
++		# shellcheck disable=SC2086 # option lists, split on purpose
++		$FSSTRESS_PROG $FSSTRESS_AVOID -v $args >> "$seqres.fsstress.log" 2>&1
++	done
++}
++
++
++# This test requires specific data space usage, skip if we have compression
++# enabled.
++_require_no_compress
++
++_require_scratch_size $((2 * 1024 * 1024))
++_scratch_mkfs > /dev/null 2>&1
++rm -f "$seqres.fsstress.log"
++_scratch_mount
++
++_pwrite_byte 0xcd 0 900m $SCRATCH_MNT/file >> $seqres.full
++# Make sure the data reach disk so later qgroup scan can see it
++sync
++
++$BTRFS_UTIL_PROG quota enable $SCRATCH_MNT
++_qgroup_rescan $SCRATCH_MNT >> $seqres.full
++# set the limit to 1 g, leaving us just 100mb of slack space
++$BTRFS_UTIL_PROG qgroup limit 1G 0/5 $SCRATCH_MNT
++
++writer &
++writer_pid=$!
++
++# Give time for the background thread to generate some load
++sleep 30
++
++kill $writer_pid
++wait
++
++# success, all done
++echo "Silence is golden"
++status=0
++exit
+diff --git a/tests/btrfs/908.out b/tests/btrfs/908.out
+new file mode 100644
+index 00000000..e07ef7c2
+--- /dev/null
++++ b/tests/btrfs/908.out
+@@ -0,0 +1,2 @@
++QA output created by 908
++Silence is golden
+diff --git a/tests/btrfs/909 b/tests/btrfs/909
+new file mode 100755
+index 00000000..f73d97e5
+--- /dev/null
++++ b/tests/btrfs/909
+@@ -0,0 +1,66 @@
++#! /bin/bash
++# shellcheck disable=SC1091,SC2006,SC2034,SC2086,SC2154 # copy of btrfs/232 for a CI diagnosis, never sent
++# SPDX-License-Identifier: GPL-2.0
++# Copyright (c) 2021 SUSE Linux Products GmbH. All Rights Reserved.
++#
++# FS QA Test 232
++#
++# Test that performing io and exhausting qgroup limit won't deadlock. This
++# exercises issues fixed by the following kernel commits:
++#
++# 4f6a49de64fd ("btrfs: unlock extents in btrfs_zero_range in case of quota
++# reservation errors")
++# 4d14c5cde5c2 ("btrfs: don't flush from btrfs_delayed_inode_reserve_metadata")
++#
++. ./common/preamble
++_begin_fstest auto quick qgroup limit
++
++. ./common/filter
++
++writer()
++{
++	# Wait for running fsstress subcommand before exitting so that
++	# mountpoint is not busy when we try to unmount it.
++	trap "wait; exit" SIGTERM
++
++	while true; do
++		args=`_scale_fsstress_args -z -f creat=4 -f mkdir=1 -f write=8 -f dwrite=4 -f awrite=2 -f writev=2 -f mwrite=2 -f fsync=1 -f sync=1 -f fallocate=2 -f read=1 -f uring_write=4 -f exchangerange=4 -f unshare=2 -f write_zeroes=2 -f resvsp=2 -f unresvsp=2 -p 20 -n 1000 -d $SCRATCH_MNT/stressdir`
++		# CI diagnosis of "nbytes wrong": log every fsstress operation
++		echo "=== fsstress $args" >> "$seqres.fsstress.log"
++		# shellcheck disable=SC2086 # option lists, split on purpose
++		$FSSTRESS_PROG $FSSTRESS_AVOID -v $args >> "$seqres.fsstress.log" 2>&1
++	done
++}
++
++
++# This test requires specific data space usage, skip if we have compression
++# enabled.
++_require_no_compress
++
++_require_scratch_size $((2 * 1024 * 1024))
++_scratch_mkfs > /dev/null 2>&1
++rm -f "$seqres.fsstress.log"
++_scratch_mount
++
++_pwrite_byte 0xcd 0 900m $SCRATCH_MNT/file >> $seqres.full
++# Make sure the data reach disk so later qgroup scan can see it
++sync
++
++$BTRFS_UTIL_PROG quota enable $SCRATCH_MNT
++_qgroup_rescan $SCRATCH_MNT >> $seqres.full
++# set the limit to 1 g, leaving us just 100mb of slack space
++$BTRFS_UTIL_PROG qgroup limit 1G 0/5 $SCRATCH_MNT
++
++writer &
++writer_pid=$!
++
++# Give time for the background thread to generate some load
++sleep 30
++
++kill $writer_pid
++wait
++
++# success, all done
++echo "Silence is golden"
++status=0
++exit
+diff --git a/tests/btrfs/909.out b/tests/btrfs/909.out
+new file mode 100644
+index 00000000..e0ced8c1
+--- /dev/null
++++ b/tests/btrfs/909.out
+@@ -0,0 +1,2 @@
++QA output created by 909
++Silence is golden
+diff --git a/tests/btrfs/910 b/tests/btrfs/910
+new file mode 100755
+index 00000000..2573801f
+--- /dev/null
++++ b/tests/btrfs/910
+@@ -0,0 +1,66 @@
++#! /bin/bash
++# shellcheck disable=SC1091,SC2006,SC2034,SC2086,SC2154 # copy of btrfs/232 for a CI diagnosis, never sent
++# SPDX-License-Identifier: GPL-2.0
++# Copyright (c) 2021 SUSE Linux Products GmbH. All Rights Reserved.
++#
++# FS QA Test 232
++#
++# Test that performing io and exhausting qgroup limit won't deadlock. This
++# exercises issues fixed by the following kernel commits:
++#
++# 4f6a49de64fd ("btrfs: unlock extents in btrfs_zero_range in case of quota
++# reservation errors")
++# 4d14c5cde5c2 ("btrfs: don't flush from btrfs_delayed_inode_reserve_metadata")
++#
++. ./common/preamble
++_begin_fstest auto quick qgroup limit
++
++. ./common/filter
++
++writer()
++{
++	# Wait for running fsstress subcommand before exitting so that
++	# mountpoint is not busy when we try to unmount it.
++	trap "wait; exit" SIGTERM
++
++	while true; do
++		args=`_scale_fsstress_args -p 20 -n 1000 -d $SCRATCH_MNT/stressdir`
++		# CI diagnosis of "nbytes wrong": log every fsstress operation
++		echo "=== fsstress $args" >> "$seqres.fsstress.log"
++		# shellcheck disable=SC2086 # option lists, split on purpose
++		$FSSTRESS_PROG $FSSTRESS_AVOID -v $args >> "$seqres.fsstress.log" 2>&1
++	done
++}
++
++
++# This test requires specific data space usage, skip if we have compression
++# enabled.
++_require_no_compress
++
++_require_scratch_size $((2 * 1024 * 1024))
++_scratch_mkfs > /dev/null 2>&1
++rm -f "$seqres.fsstress.log"
++_scratch_mount
++
++_pwrite_byte 0xcd 0 900m $SCRATCH_MNT/file >> $seqres.full
++# Make sure the data reach disk so later qgroup scan can see it
++sync
++
++$BTRFS_UTIL_PROG quota enable $SCRATCH_MNT
++_qgroup_rescan $SCRATCH_MNT >> $seqres.full
++# set the limit to 1 g, leaving us just 100mb of slack space
++$BTRFS_UTIL_PROG qgroup limit 1G 0/5 $SCRATCH_MNT
++
++writer &
++writer_pid=$!
++
++# Give time for the background thread to generate some load
++sleep 30
++
++kill $writer_pid
++wait
++
++# success, all done
++echo "Silence is golden"
++status=0
++exit
+diff --git a/tests/btrfs/910.out b/tests/btrfs/910.out
+new file mode 100644
+index 00000000..1e61c1fe
+--- /dev/null
++++ b/tests/btrfs/910.out
+@@ -0,0 +1,2 @@
++QA output created by 910
++Silence is golden
+-- 
+2.56.1
+
