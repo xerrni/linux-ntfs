@@ -1,4 +1,4 @@
-From f3433c22be07f62e720c8f47a429972e8b809528 Mon Sep 17 00:00:00 2001
+From ff97f41695ddcccc7637e639fb2054d747ff1791 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 2 Dec 2026 09:52:09 +0100
 Subject: [PATCH] btrfs: do not split COW direct writes at old extent
@@ -49,11 +49,11 @@ Fixes: f85781fb505e ("btrfs: switch to iomap for direct IO")
 Cc: stable@vger.kernel.org # 7.3+
 Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
- fs/btrfs/direct-io.c | 82 ++++++++++++++++++++++++++++++++++++++++++--
- 1 file changed, 80 insertions(+), 2 deletions(-)
+ fs/btrfs/direct-io.c | 83 ++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 81 insertions(+), 2 deletions(-)
 
 diff --git a/fs/btrfs/direct-io.c b/fs/btrfs/direct-io.c
-index ca0311e352a..5b7ad99ffe0 100644
+index ca0311e352a..b09a442eba7 100644
 --- a/fs/btrfs/direct-io.c
 +++ b/fs/btrfs/direct-io.c
 @@ -22,6 +22,12 @@ struct btrfs_dio_data {
@@ -82,7 +82,7 @@ index ca0311e352a..5b7ad99ffe0 100644
  	}
  
  	/*
-@@ -371,6 +379,60 @@ static int btrfs_get_blocks_direct_write(struct extent_map **map,
+@@ -371,6 +379,61 @@ static int btrfs_get_blocks_direct_write(struct extent_map **map,
  	return ret;
  }
  
@@ -135,6 +135,7 @@ index ca0311e352a..5b7ad99ffe0 100644
 +		btrfs_free_extent_map(next);
 +		if (stop)
 +			break;
++		cond_resched();
 +	}
 +
 +	return min(cur, end) - start;
@@ -143,7 +144,7 @@ index ca0311e352a..5b7ad99ffe0 100644
  static int btrfs_dio_iomap_begin(struct inode *inode, loff_t start,
  		loff_t length, unsigned int flags, struct iomap *iomap,
  		struct iomap *srcmap)
-@@ -386,6 +448,7 @@ static int btrfs_dio_iomap_begin(struct inode *inode, loff_t start,
+@@ -386,6 +449,7 @@ static int btrfs_dio_iomap_begin(struct inode *inode, loff_t start,
  	u64 len = length;
  	const u64 data_alloc_len = length;
  	u32 unlock_bits = EXTENT_LOCKED;
@@ -151,7 +152,7 @@ index ca0311e352a..5b7ad99ffe0 100644
  
  	/*
  	 * We could potentially fault if we have a buffer > PAGE_SIZE, and if
-@@ -443,7 +506,9 @@ static int btrfs_dio_iomap_begin(struct inode *inode, loff_t start,
+@@ -443,7 +507,9 @@ static int btrfs_dio_iomap_begin(struct inode *inode, loff_t start,
  		}
  	}
  
@@ -161,7 +162,7 @@ index ca0311e352a..5b7ad99ffe0 100644
  
  	/*
  	 * We always try to allocate data space and must do it before locking
-@@ -512,7 +577,20 @@ static int btrfs_dio_iomap_begin(struct inode *inode, loff_t start,
+@@ -512,7 +578,20 @@ static int btrfs_dio_iomap_begin(struct inode *inode, loff_t start,
  		goto unlock_err;
  	}
  
