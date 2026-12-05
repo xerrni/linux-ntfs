@@ -31,7 +31,9 @@
 # CI branch btrfs-cow-dio-v2-ci only: the btrfs and generic tests of
 # "check -g quick" on btrfs, as run locally for the btrfs COW direct write
 # fix (without btrfs/142 and 143, which hang in a VM), on btrfs_4k only
-FSTESTS_TESTS=${FSTESTS_TESTS:-$(tr '\n' ' ' < "$HARNESS/fstests_btrfs_quick.list")}
+# This branch repeats btrfs/232: one copy per shard, FSTESTS_ITER times each.
+FSTESTS_TESTS=${FSTESTS_TESTS:-$(printf 'btrfs/232 %.0s' $(seq 16))}
+FSTESTS_ITER=${FSTESTS_ITER:-6}
 SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}
 TTIMEOUT=${FSTESTS_TEST_TIMEOUT:-900}
@@ -182,7 +184,8 @@ EOF
 	echo "tests of $sec ($(echo $list | wc -w)): $list"
 	mark "fstests $sec"
 	t0=$SECONDS
-	(cd /mnt/xfstests && timeout -k 60 "$STIMEOUT" ./check -s $sec -R xunit $list) > $W/check-$sec.out 2>&1
+	# shellcheck disable=SC2086 # $list is a word list; $sec and $W have no spaces
+	(cd /mnt/xfstests && timeout -k 60 "$STIMEOUT" ./check -i "$FSTESTS_ITER" -s $sec -R xunit $list) > $W/check-$sec.out 2>&1
 	rc=$?
 	echo "check $sec: exit status $rc after $((SECONDS - t0)) s"
 	[ $rc = 124 ] && fail "fstests $sec: stopped after $STIMEOUT s"
