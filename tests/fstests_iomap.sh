@@ -31,9 +31,9 @@
 # CI branch btrfs-cow-dio-v2-ci only: the btrfs and generic tests of
 # "check -g quick" on btrfs, as run locally for the btrfs COW direct write
 # fix (without btrfs/142 and 143, which hang in a VM), on btrfs_4k only
-# This branch repeats btrfs/232: one copy per shard, FSTESTS_ITER times each.
-FSTESTS_TESTS=${FSTESTS_TESTS:-$(printf 'btrfs/232 %.0s' $(seq 16))}
-FSTESTS_ITER=${FSTESTS_ITER:-6}
+# This branch runs btrfs/367 and btrfs/366 once each.
+FSTESTS_TESTS=${FSTESTS_TESTS:-btrfs/367 btrfs/366}
+FSTESTS_ITER=${FSTESTS_ITER:-1}
 SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}
 TTIMEOUT=${FSTESTS_TEST_TIMEOUT:-900}
