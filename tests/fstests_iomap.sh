@@ -31,9 +31,10 @@
 # CI branch btrfs-cow-dio-v2-ci only: the btrfs and generic tests of
 # "check -g quick" on btrfs, as run locally for the btrfs COW direct write
 # fix (without btrfs/142 and 143, which hang in a VM), on btrfs_4k only
-# This branch repeats btrfs/232: one copy per shard, FSTESTS_ITER times each.
+# This branch repeats btrfs/232: one copy per shard, up to FSTESTS_ITER times
+# each, stopping at the first failure so that its logs and metadata image stay.
 FSTESTS_TESTS=${FSTESTS_TESTS:-$(printf 'btrfs/232 %.0s' $(seq 16))}
-FSTESTS_ITER=${FSTESTS_ITER:-6}
+FSTESTS_ITER=${FSTESTS_ITER:-12}
 SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}
 TTIMEOUT=${FSTESTS_TEST_TIMEOUT:-900}
@@ -165,6 +166,8 @@ MOUNT_OPTIONS="$mnt"
 TEST_FS_MOUNT_OPTS="$mnt"
 RECREATE_TEST_DEV=true
 RESULT_BASE=$W/fstests-results
+DUMP_CORRUPT_FS=1
+DUMP_COMPRESSOR=zstd
 EOF
 	cat /mnt/xfstests/local.config
 	# check mounts the test device before it recreates it
@@ -185,7 +188,7 @@ EOF
 	mark "fstests $sec"
 	t0=$SECONDS
 	# shellcheck disable=SC2086 # $list is a word list; $sec and $W have no spaces
-	(cd /mnt/xfstests && timeout -k 60 "$STIMEOUT" ./check -i "$FSTESTS_ITER" -s $sec -R xunit $list) > $W/check-$sec.out 2>&1
+	(cd /mnt/xfstests && timeout -k 60 "$STIMEOUT" ./check -I "$FSTESTS_ITER" -s $sec -R xunit $list) > $W/check-$sec.out 2>&1
 	rc=$?
 	echo "check $sec: exit status $rc after $((SECONDS - t0)) s"
 	[ $rc = 124 ] && fail "fstests $sec: stopped after $STIMEOUT s"
