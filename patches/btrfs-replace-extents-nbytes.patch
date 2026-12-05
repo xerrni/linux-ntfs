@@ -1,0 +1,55 @@
+From 037878b561fc17a42f3df76f0e9fb7c8b112fa55 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 5 Dec 2026 20:45:28 +0100
+Subject: [PATCH] btrfs: update nbytes for every round of
+ btrfs_replace_file_extents()
+
+btrfs_replace_file_extents() drops the extents in the target range in
+rounds, one transaction each, when btrfs_drop_extents() runs out of its
+block reserve and returns -ENOSPC. Since commit 2766ff61762c ("btrfs:
+update the number of bytes used by an inode atomically"),
+btrfs_drop_extents() no longer decrements the inode's byte count itself
+but returns the dropped bytes in drop_args.bytes_found, and each caller
+updates the count. btrfs_replace_file_extents() does that only when it
+punches a hole and when it inserts the new extent of a round. A round
+that drops extents only before the start of the new extent inserts
+nothing, so the bytes it dropped stay in the inode's byte count.
+
+That happens when a reflink or dedupe source range starts with a hole
+and the destination has many extents under that hole. The range to
+replace then starts at the hole, while the new extent starts after it.
+Each round that ends inside the hole leaves the bytes it dropped
+counted, stat() reports too many blocks, and "btrfs check" reports
+"nbytes wrong" for the file. fstests btrfs/232 hits it now and then.
+
+Decrement the inode's byte count also for a round that drops extents
+and inserts nothing.
+
+Fixes: 2766ff61762c ("btrfs: update the number of bytes used by an inode atomically")
+Cc: stable@vger.kernel.org # 5.11+
+---
+ fs/btrfs/file.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/fs/btrfs/file.c b/fs/btrfs/file.c
+index 7dd2a7c9a47..6f1b19810d1 100644
+--- a/fs/btrfs/file.c
++++ b/fs/btrfs/file.c
+@@ -2550,6 +2550,14 @@ int btrfs_replace_file_extents(struct btrfs_inode *inode,
+ 			extent_info->data_len -= replace_len;
+ 			extent_info->data_offset += replace_len;
+ 			extent_info->file_offset += replace_len;
++		} else if (extent_info) {
++			/*
++			 * We only dropped extents before the start of the new
++			 * extent (a clone whose source range starts with a hole)
++			 * and inserted nothing, so decrement the inode's byte
++			 * count here, as it would not be done for this round.
++			 */
++			btrfs_update_inode_bytes(inode, 0, drop_args.bytes_found);
+ 		}
+ 
+ 		/*
+-- 
+2.56.1
+

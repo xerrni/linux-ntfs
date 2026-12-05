@@ -52,7 +52,7 @@ EOF
 	sum=$(btrfs inspect-internal dump-tree -t 5 $IMG | awk -v k="key ($ino EXTENT_DATA " '
 		index($0, k) { inext = 1; next }
 		inext && /extent data disk byte/ { reg = ($5 != 0); next }
-		inext && /extent data offset/ { if (reg) s += $7; inext = 0 }
+		inext && /extent data offset/ { if (reg) s += $6; inext = 0 }
 		END { print s + 0 }')
 	chk=$(btrfs check --readonly $IMG 2>&1 | grep -E 'nbytes wrong|ERROR' | tr '\n' ' ')
 	echo "$tag: after: stat blocks $blocks ($((blocks * 512)) bytes), extents sum $sum bytes, check: ${chk:-clean}"
