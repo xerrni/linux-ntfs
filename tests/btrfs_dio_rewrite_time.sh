@@ -114,10 +114,14 @@ run_case() {	# run_case CASE RUN|prof
 		fi
 		btrfs filesystem sync "$M"
 		python3 - "$M/g" "$fill" <<'EOF' || { fail "$tag punch"; umount "$M"; return; }
-import os, sys
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+libc.fallocate.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, ctypes.c_long]
 fd = os.open(sys.argv[1], os.O_WRONLY)
 for off in range(0, int(sys.argv[2]), 8192):
-    os.fallocate(fd, 3, off, 4096)	# FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE
+    # FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE
+    if libc.fallocate(fd, 3, off, 4096):
+        sys.exit(f"fallocate at {off}: {os.strerror(ctypes.get_errno())}")
 os.close(fd)
 EOF
 		len=$((128 << 20))
