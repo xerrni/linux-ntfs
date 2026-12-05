@@ -28,9 +28,11 @@
 # section and test pairs; the dmesg check runs in every part.
 # shardable
 . "$HARNESS/guest_lib.sh"
-# CI branch only: run just the batch tests
-FSTESTS_TESTS=${FSTESTS_TESTS:-generic/818}
-SECTIONS=$(echo "${FSTESTS_SECTIONS:-xfs_1k,xfs_4k,ext4_1k,ext4_4k,btrfs_4k}" | tr , ' ')
+# CI branch btrfs-cow-dio-v2-ci only: the btrfs and generic tests of
+# "check -g quick" on btrfs, as run locally for the btrfs COW direct write
+# fix (without btrfs/142 and 143, which hang in a VM), on btrfs_4k only
+FSTESTS_TESTS=${FSTESTS_TESTS:-$(tr '\n' ' ' < "$HARNESS/fstests_btrfs_quick.list")}
+SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}
 TTIMEOUT=${FSTESTS_TEST_TIMEOUT:-900}
 if ! [ -x "${FSTESTS:-}/check" ]; then

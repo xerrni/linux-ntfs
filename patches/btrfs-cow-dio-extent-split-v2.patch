@@ -1,0 +1,138 @@
+From b50ff66d0d5f8431e99eb66c7d0ba27414726f34 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Wed, 2 Dec 2026 09:52:09 +0100
+Subject: [PATCH] btrfs: do not split COW direct writes at old extent
+ boundaries
+
+btrfs_dio_iomap_begin() ends every mapping at the end of the extent map
+that contains its start offset. Reads and NOCOW writes need that limit,
+but a COW write allocates a new extent for the whole mapped length. As
+a result, a sequential direct IO rewrite of a fragmented file allocates
+one small new extent per old extent. The file stays fragmented, and
+each old extent requires its own extent reservation, ordered extent,
+and bio.
+
+COW writes have been limited this way since commit f85781fb505e
+("btrfs: switch to iomap for direct IO"). Previously, the mapping
+length was reset to the full request before allocating the new extent.
+From 6.15 to 7.2, direct writes to files with data checksums fell back
+to buffered IO because of commit 968f19c5b1b7 ("btrfs: always fallback
+to buffered write if the inode requires checksum"), so they avoided
+this split. Since commit e9b7b9d9e78e ("btrfs: use IOMAP_DIO_BOUNCE
+flag instead of falling back to buffered IO") in 7.3, they use direct
+IO again and hit the same split.
+
+Allow COW writes to extend their mapping across subsequent extent maps.
+Stop at a preallocated extent (which must be filled in place) and at
+compressed or inline extents (where direct IO falls back to buffered IO
+as before). Also stop after scanning 256 extent maps, so a mapping
+shortened by fragmented free space does not force subsequent mappings
+to rescan the same extent maps. Keep the old single-extent limit for
+reads, NOCOW writes, and writes without a data space reservation
+(NOWAIT or no space left).
+
+In a 6 vCPU QEMU guest (3 runs each), a 4 GiB file is fragmented with
+20 s of 8 KiB random direct IO and then rewritten with 20 s of 1 MiB
+sequential direct writes:
+
+                        before          after
+  rewrite MiB/s         73, 84, 82      856, 1002, 1134
+  MiB dirtied           4060 to 5117    188 to 284
+
+The test does no buffered IO, so the dirtied pages are btrfs metadata.
+For writes to a fresh file, the throughput change is smaller than the
+run-to-run variation.
+
+Fixes: f85781fb505e ("btrfs: switch to iomap for direct IO")
+Cc: stable@vger.kernel.org # 7.3+
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/btrfs/direct-io.c | 65 +++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 64 insertions(+), 1 deletion(-)
+
+diff --git a/fs/btrfs/direct-io.c b/fs/btrfs/direct-io.c
+index ca0311e352a..44c57d65c6d 100644
+--- a/fs/btrfs/direct-io.c
++++ b/fs/btrfs/direct-io.c
+@@ -371,6 +371,57 @@ static int btrfs_get_blocks_direct_write(struct extent_map **map,
+ 	return ret;
+ }
+ 
++/*
++ * Upper limit on the number of extent maps btrfs_dio_cow_write_len() walks.
++ * It bounds the work done for one mapping when the file is fragmented: a
++ * mapping that is cut short by the extent allocation would otherwise make
++ * the next mapping walk the same extent maps again.
++ */
++#define BTRFS_DIO_COW_MAX_EXTENT_MAPS	256
++
++/*
++ * Return how much of the range [@start, @start + @len) a COW direct write can
++ * map in one go, given the extent map @em that contains @start.
++ *
++ * A COW write allocates a new extent for the whole mapping, so it does not
++ * have to end where the extent map at @start ends. Ending there makes the new
++ * extents copy the boundaries of the old ones: a sequential rewrite of a file
++ * that was fragmented by small random writes allocates one small extent per
++ * old extent and stays as fragmented as it was.
++ *
++ * The mapping still ends before a preallocated extent, which the write must
++ * fill instead of allocating new space, and before a compressed or inline
++ * extent, for which btrfs_dio_iomap_begin() falls back to buffered IO.
++ */
++static u64 btrfs_dio_cow_write_len(struct btrfs_inode *inode,
++				   const struct extent_map *em, u64 start,
++				   u64 len)
++{
++	const u64 end = start + len;
++	u64 cur = btrfs_extent_map_end(em);
++	int nr = 0;
++
++	while (cur < end && nr++ < BTRFS_DIO_COW_MAX_EXTENT_MAPS) {
++		struct extent_map *next;
++		bool stop;
++
++		next = btrfs_get_extent(inode, NULL, cur, end - cur);
++		/* The next mapping will look up the extent map again. */
++		if (IS_ERR(next))
++			break;
++		stop = (next->flags & EXTENT_FLAG_PREALLOC) ||
++		       btrfs_extent_map_is_compressed(next) ||
++		       next->disk_bytenr == EXTENT_MAP_INLINE;
++		if (!stop)
++			cur = btrfs_extent_map_end(next);
++		btrfs_free_extent_map(next);
++		if (stop)
++			break;
++	}
++
++	return min(cur, end) - start;
++}
++
+ static int btrfs_dio_iomap_begin(struct inode *inode, loff_t start,
+ 		loff_t length, unsigned int flags, struct iomap *iomap,
+ 		struct iomap *srcmap)
+@@ -512,7 +563,19 @@ static int btrfs_dio_iomap_begin(struct inode *inode, loff_t start,
+ 		goto unlock_err;
+ 	}
+ 
+-	len = min(len, em->len - (start - em->start));
++	/*
++	 * Reads and NOCOW writes (into a preallocated extent or an extent of a
++	 * NODATACOW inode) use the existing extent and must stay within it. A
++	 * COW write gets a new extent and can go past it. It needs the data
++	 * space reserved above: without it (a NOWAIT write, or no space left)
++	 * only a NOCOW write can succeed, see btrfs_get_blocks_direct_write().
++	 */
++	if (dio_data->data_space_reserved &&
++	    !(em->flags & EXTENT_FLAG_PREALLOC) &&
++	    !(BTRFS_I(inode)->flags & BTRFS_INODE_NODATACOW))
++		len = btrfs_dio_cow_write_len(BTRFS_I(inode), em, start, len);
++	else
++		len = min(len, em->len - (start - em->start));
+ 
+ 	/*
+ 	 * If we have a NOWAIT request and the range contains multiple extents
+-- 
+2.56.1
+

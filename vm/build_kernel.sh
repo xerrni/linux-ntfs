@@ -75,6 +75,11 @@ if [ "$flavour" = debug ]; then
 	    -e DEBUG_VM -e DEBUG_PAGEALLOC -e PAGE_POISONING -e FAULT_INJECTION \
 	    -e FAILSLAB -e FAIL_PAGE_ALLOC -e FAULT_INJECTION_DEBUG_FS \
 	    -e KFENCE -e PANIC_ON_OOPS
+	# CI branch btrfs-cow-dio-v2-ci only: btrfs asserts, and lockdep tables
+	# large enough that lockdep stays on through the btrfs quick group
+	cfg -e BTRFS_ASSERT --set-val LOCKDEP_BITS 17 --set-val LOCKDEP_CHAINS_BITS 19 \
+	    --set-val LOCKDEP_STACK_TRACE_BITS 21 --set-val LOCKDEP_STACK_TRACE_HASH_BITS 16 \
+	    --set-val LOCKDEP_CIRCULAR_QUEUE_BITS 13
 fi
 make -C "$src" O="$out" CC="$cc" -s olddefconfig
 for o in NTFS_FS=y NTFS3_FS=m 9P_FS=y NET_9P_VIRTIO=y BLK_DEV_LOOP=y XFS_FS=y EXT4_FS=y BTRFS_FS=y; do
