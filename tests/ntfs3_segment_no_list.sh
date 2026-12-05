@@ -14,15 +14,15 @@
 cs=4096
 img=$W/seg-$cs.img; rm -f "$img"; truncate -s 64M "$img"
 mkntfs -F -Q -q -c $cs "$img" >/dev/null 2>&1 || { fail "mkntfs"; exit; }
-records() {	# records IMG PATH: MFT numbers holding attributes of PATH
-	"$NTFSINFO" -F "$2" "$1" | sed -n 's/.*from mft record \([0-9]*\) .*/\1/p' | sort -un
-}
 
 mount_drv ntfs-3g "$img" rw || { fail "ntfs-3g mount"; exit; }
 head -c 65536 /dev/urandom > "$M/s1-plain.bin"
 mkdir "$M/comp" && setfattr -h -v 0x00000810 -n system.ntfs_attrib_be "$M/comp"
 python3 -c 'import sys; open(sys.argv[1], "w").write("compressible text " * 4000)' \
 	"$M/comp/s2-comp.txt"
+# ntfs-3g reports the MFT record number as the inode number
+declare -A rec
+for f in /s1-plain.bin /comp/s2-comp.txt; do rec[$f]=$(stat -c %i "$M$f"); done
 umount "$M"
 
 # move_data IMG MFTNO VCN: give the $DATA segment of record MFTNO lowest vcn
@@ -49,6 +49,8 @@ with open(img, "r+b") as f:
     a = struct.unpack_from("<H", rec, 0x14)[0]
     while struct.unpack_from("<I", rec, a)[0] != 0xffffffff:
         typ, alen = struct.unpack_from("<II", rec, a)
+        if typ == 0x20:
+            sys.exit(f"record {mftno} has an attribute list")
         if typ == 0x80 and rec[a + 8] and rec[a + 9] == 0:
             svcn, evcn = struct.unpack_from("<qq", rec, a + 0x10)
             struct.pack_into("<qq", rec, a + 0x10, svcn + vcn, evcn + vcn)
@@ -67,13 +69,8 @@ PY
 }
 
 for f in /s1-plain.bin /comp/s2-comp.txt; do
-	mapfile -t recs < <(records "$img" "$f")
-	if [ "${#recs[@]}" != 1 ]; then
-		fail "$f: in ${#recs[@]} MFT records, expected one (no attribute list)"
-		continue
-	fi
-	move_data "$img" "${recs[0]}" 16 || fail "$f: moving \$DATA"
-	python3 "$HARNESS/dump_attr_headers.py" "$img" "${recs[0]}" | grep -E "^record|\\\$DATA"
+	move_data "$img" "${rec[$f]}" 16 || { fail "$f: moving \$DATA"; continue; }
+	python3 "$HARNESS/dump_attr_headers.py" "$img" "${rec[$f]}" | grep -E "^record|\\\$DATA"
 done
 
 mount_drv ntfs3 "$img" ro || { fail "mount ntfs3"; exit; }
