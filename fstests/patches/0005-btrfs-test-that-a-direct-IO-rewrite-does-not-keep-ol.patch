@@ -1,4 +1,4 @@
-From 5ab6d9eb83dd2ef8fd210398b7f6fdf9eccf59ee Mon Sep 17 00:00:00 2001
+From e4734ecd1da311675c121b6700ad56873db81dc5 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 2 Dec 2026 10:11:41 +0100
 Subject: [PATCH] btrfs: test that a direct IO rewrite does not keep old extent
@@ -24,18 +24,18 @@ This exercises a regression fixed by the following kernel patch:
 
 Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
- tests/btrfs/366     | 101 ++++++++++++++++++++++++++++++++++++++++++++
+ tests/btrfs/366     | 113 ++++++++++++++++++++++++++++++++++++++++++++
  tests/btrfs/366.out |   7 +++
- 2 files changed, 108 insertions(+)
+ 2 files changed, 120 insertions(+)
  create mode 100755 tests/btrfs/366
  create mode 100644 tests/btrfs/366.out
 
 diff --git a/tests/btrfs/366 b/tests/btrfs/366
 new file mode 100755
-index 00000000..05815b90
+index 00000000..91031208
 --- /dev/null
 +++ b/tests/btrfs/366
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,113 @@
 +#! /bin/bash
 +# SPDX-License-Identifier: GPL-2.0
 +# Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
@@ -53,6 +53,9 @@ index 00000000..05815b90
 +_begin_fstest auto quick rw prealloc
 +
 +_require_scratch
++# Zoned btrfs has no preallocation and limits extents to the zone append
++# size, which can be smaller than the 1M writes.
++_require_non_zoned_device "$SCRATCH_DEV"
 +_require_btrfs_command inspect-internal dump-tree
 +_require_xfs_io_command "falloc"
 +# Compression would make extents of at most 128K, and with nodatacow the
@@ -72,10 +75,13 @@ index 00000000..05815b90
 +
 +	ino=$(stat -c "%i" "$1")
 +
-+	# dump-tree reads the committed tree from the device.
-+	$BTRFS_UTIL_PROG filesystem sync "$SCRATCH_MNT"
++	# dump-tree reads the tree from the device. Unmount first, so that it
++	# sees all of it and no blocks that an earlier dump-tree left in the
++	# page cache of the block device.
++	_scratch_unmount
 +	$BTRFS_UTIL_PROG inspect-internal dump-tree -t 5 "$SCRATCH_DEV" | \
 +		grep -c "key ($ino EXTENT_DATA "
++	_scratch_mount
 +}
 +
 +_scratch_mkfs >> "$seqres.full" 2>&1 || _fail "mkfs failed"
@@ -93,7 +99,7 @@ index 00000000..05815b90
 +# so the file has 2048 file extent items after this.
 +cmds=()
 +for ((i = 0; i < nr_blocks; i += 2)); do
-+	cmds+=(-c "pwrite -S 0xcd $((i * blksz)) $blksz")
++	cmds+=(-c "pwrite -S 0xcd -b $blksz $((i * blksz)) $blksz")
 +done
 +{
 +	$XFS_IO_PROG -d "${cmds[@]}" "$SCRATCH_MNT/foo"
@@ -115,6 +121,10 @@ index 00000000..05815b90
 +# A file with a 1M regular extent followed by a 1M preallocated extent.
 +$XFS_IO_PROG -f -d -c "pwrite -S 0xab -b 1M 0 1M" -c "falloc 1M 1M" \
 +	"$SCRATCH_MNT/bar" >> "$seqres.full"
++# The helper runs dump-tree on the mounted device; unmounting drops what an
++# earlier dump-tree left in the page cache of the block device.
++_scratch_unmount
++_scratch_mount
 +prealloc_bytenr=$(_btrfs_get_file_extent_item_bytenr "$SCRATCH_MNT/bar" 1048576)
 +echo "Preallocated extent at disk bytenr $prealloc_bytenr" >> "$seqres.full"
 +
@@ -122,6 +132,8 @@ index 00000000..05815b90
 +# write into the preallocated one, not allocate new space for it.
 +$XFS_IO_PROG -d -c "pwrite -S 0xcd -b 2M 0 2M" "$SCRATCH_MNT/bar" \
 +	>> "$seqres.full"
++_scratch_unmount
++_scratch_mount
 +bytenr=$(_btrfs_get_file_extent_item_bytenr "$SCRATCH_MNT/bar" 1048576)
 +if [ "$bytenr" != "$prealloc_bytenr" ]; then
 +	echo "extent at 1M has disk bytenr ${bytenr:-none}, expected the preallocated $prealloc_bytenr"
