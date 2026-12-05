@@ -81,49 +81,53 @@ index d7785f9e8e0..050af1b0019 100644
 2.56.1
 
 
-From e4316f2457751baf61d45ff4485d477bc7e2dd37 Mon Sep 17 00:00:00 2001
+From 62c393cc807c0efa412678a8d624c259f005dc9a Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 5 Dec 2026 13:00:49 +0100
-Subject: [PATCH 2/3] fs/ntfs3: reject later attribute segments without an
- attribute list
+Subject: [PATCH 2/3] fs/ntfs3: reject a first attribute segment that does not
+ start at vcn 0
 
-Without an attribute list, ni_find_attr() returns the attribute it finds
-in the base record as the first segment, without checking that the
-segment starts at vcn 0. A base record whose $DATA segment starts at a
-later vcn is therefore used as the whole attribute: its runlist is
-unpacked from that vcn on, and fields that only a first segment has,
-such as the compressed size of a compressed attribute, are read from a
-header that may not have room for them.
+ntfs_read_mft() takes the segment that the attribute list names at vcn 0
+for the first segment of an attribute, and the attribute of the base
+record when there is no attribute list. ni_find_attr() does the same
+when there is no attribute list. None of them checks that the segment
+itself starts at vcn 0. A crafted record whose first $DATA segment
+starts at a later vcn is therefore used as the start of the attribute:
+its runlist is unpacked from that vcn on, and fields that only a first
+segment has, such as the compressed size of a compressed attribute
+(attr_ondisk_size()), are read from a header that may not have room for
+them.
 
-A valid record never has such a segment: an attribute that is split
-over several MFT records needs an attribute list, and its only segment
-otherwise starts at vcn 0. Reject one when the inode is read, as
-ntfs_read_mft() does for other malformed attributes.
+On a valid volume the first segment starts at vcn 0. Reject one that
+does not when the inode is read, as ntfs_read_mft() does for other
+malformed attributes.
 
 The next patch accepts a nonzero compression unit in later segments,
-which so far kept a crafted later segment off the compressed read and
-write paths.
+which so far kept such a crafted segment off the compressed read and
+write paths when there is no attribute list.
 
 Fixes: 82cae269cfa9 ("fs/ntfs3: Add initialization of super block")
 Cc: stable@vger.kernel.org
 ---
- fs/ntfs3/inode.c | 8 ++++++++
- 1 file changed, 8 insertions(+)
+ fs/ntfs3/inode.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
 
 diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
-index c31423c4e0c..4bad29b00ff 100644
+index c31423c4e0c..ba96a32b29b 100644
 --- a/fs/ntfs3/inode.c
 +++ b/fs/ntfs3/inode.c
-@@ -147,6 +147,14 @@ static int ntfs_read_mft(struct inode *inode, const struct cpu_str *name,
+@@ -147,6 +147,16 @@ static int ntfs_read_mft(struct inode *inode, const struct cpu_str *name,
  		goto attr_unpack_run;
  	}
  
 +	/*
-+	 * Without an attribute list every attribute has a single segment,
-+	 * which starts at vcn 0. ni_find_attr() takes the attribute of the
-+	 * base record for the first segment without checking that.
++	 * This is the first segment of the attribute: its attribute list
++	 * entry says vcn 0, or there is no attribute list and it is the only
++	 * one. Its header must start at vcn 0 too, or fields that only a
++	 * first segment has, such as the compressed size, are read from a
++	 * later segment that may not have room for them.
 +	 */
-+	if (!le && attr->non_res && attr->nres.svcn)
++	if (attr->non_res && attr->nres.svcn)
 +		goto out;
 +
  	roff = attr->non_res ? 0 : le16_to_cpu(attr->res.data_off);
@@ -133,7 +137,7 @@ index c31423c4e0c..4bad29b00ff 100644
 2.56.1
 
 
-From af1dc08941b249bfe153677946e4eab07873a911 Mon Sep 17 00:00:00 2001
+From 16d071a69527fe11b768f93ed49dcb29bde79478 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 12:19:51 +0100
 Subject: [PATCH 3/3] fs/ntfs3: do not require compression unit 0 in later
