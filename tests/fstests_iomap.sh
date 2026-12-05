@@ -33,7 +33,10 @@
 # fix (without btrfs/142 and 143, which hang in a VM), on btrfs_4k only
 # This branch repeats btrfs/232: one copy per shard, up to FSTESTS_ITER times
 # each, stopping at the first failure so that its logs and metadata image stay.
-FSTESTS_TESTS=${FSTESTS_TESTS:-$(printf 'btrfs/232 %.0s' $(seq 16))}
+# btrfs/901-905 are btrfs/232 with one group of fsstress operations each
+# (truncate, zero range, clone/dedupe, punch/insert/collapse, copy/splice),
+# 906 only the common operations; one per shard.
+FSTESTS_TESTS=${FSTESTS_TESTS:-$(printf 'btrfs/90%s ' 1 2 3 4 5 1 2 3 4 5 1 2 3 4 5 6)}
 FSTESTS_ITER=${FSTESTS_ITER:-12}
 SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}
