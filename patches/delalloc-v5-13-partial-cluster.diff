@@ -1,0 +1,84 @@
+diff --git a/fs/ntfs/iomap.c b/fs/ntfs/iomap.c
+index 4fb82927b42..328b1732d8f 100644
+--- a/fs/ntfs/iomap.c
++++ b/fs/ntfs/iomap.c
+@@ -1050,18 +1050,22 @@ DEFINE_IOMAP_ITER_NEXT_END(ntfs_dio_iomap_next, ntfs_dio_iomap_begin,
+  * than a folio, the clean blocks of a dirty folio, and the leading ones of
+  * the dirty folios that follow, can be delalloc clusters that the buffered
+  * write in progress has not copied into yet: stop where they start, but
+- * always cover the blocks iomap passed in.  Larger clusters are zeroed or
+- * copied whole before writeback can see them dirty.
++ * always cover the blocks iomap passed in.  The copy can also stop, or still
++ * be going on, inside a cluster: its blocks after the copy are clean, but the
++ * cluster is allocated whole.  Map that cluster on its own and set @zero
++ * when it is below initialized_size, so that it is zeroed on disk before it
++ * is mapped.
+  */
+ static loff_t ntfs_writeback_run_end(struct inode *inode, struct folio *folio,
+ 				     loff_t offset, unsigned int len,
+-				     loff_t end)
++				     loff_t end, bool *zero)
+ {
+ 	struct ntfs_inode *ni = NTFS_I(inode);
+ 	struct ntfs_volume *vol = ni->vol;
+ 	struct runlist_element *rl;
+ 	unsigned long flags;
+ 
++	*zero = false;
+ 	down_read(&ni->runlist.lock);
+ 	rl = __ntfs_attr_find_vcn_nolock(&ni->runlist,
+ 					 ntfs_bytes_to_cluster(vol, offset));
+@@ -1073,14 +1077,28 @@ static loff_t ntfs_writeback_run_end(struct inode *inode, struct folio *folio,
+ 		 * before it makes the clusters delalloc, and forgets it only
+ 		 * after it punched out what it did not copy.
+ 		 */
+-		if (rl->lcn == LCN_DELALLOC &&
+-		    vol->cluster_size < folio_size(folio)) {
++		if (rl->lcn == LCN_DELALLOC) {
+ 			read_lock_irqsave(&ni->size_lock, flags);
+ 			if (ni->uncopied_start < ni->uncopied_end &&
+-			    offset < ni->uncopied_end)
+-				end = min(end, max(round_down(ni->uncopied_start,
+-							      vol->cluster_size),
+-						   offset + len));
++			    offset < ni->uncopied_end) {
++				loff_t cstart = round_down(ni->uncopied_start,
++							   vol->cluster_size);
++
++				if (vol->cluster_size < folio_size(folio))
++					end = min(end, max(cstart, offset + len));
++				/* the copy stopped inside the cluster at cstart */
++				if (ni->uncopied_start != cstart) {
++					if (offset < cstart) {
++						end = min(end, cstart);
++					} else if (offset < cstart +
++						   vol->cluster_size) {
++						end = min(end, cstart +
++							  vol->cluster_size);
++						*zero = cstart <
++							ni->initialized_size;
++					}
++				}
++			}
+ 			read_unlock_irqrestore(&ni->size_lock, flags);
+ 		}
+ 	}
+@@ -1151,14 +1169,15 @@ static ssize_t ntfs_writeback_range(struct iomap_writepage_ctx *wpc,
+ 		loff_t end = min_t(loff_t, NTFS_I(inode)->allocated_size,
+ 				   offset + NTFS_WRITEBACK_MAP_MAX);
+ 		int ntfs_iomap_flags = NTFS_IOMAP_FLAGS_WRITEBACK;
+-		bool zero;
++		bool zero, zero_partial;
+ 		int error;
+ 
+-		end = ntfs_writeback_run_end(inode, folio, offset, len, end);
++		end = ntfs_writeback_run_end(inode, folio, offset, len, end,
++					     &zero_partial);
+ 		end = ntfs_dirty_range_end(inode->i_mapping, folio, end);
+ 		end = ntfs_writeback_cluster_end(inode, folio, offset, end,
+ 						 &zero);
+-		if (zero)
++		if (zero || zero_partial)
+ 			ntfs_iomap_flags |= NTFS_IOMAP_FLAGS_ZERO_NEW;
+ 		error = __ntfs_write_iomap_begin(inode, offset, end - offset,
+ 						 IOMAP_WRITE, &wpc->iomap,

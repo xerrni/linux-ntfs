@@ -1,5 +1,6 @@
 # C helpers built by make -C tests
 tests/killed_short_write
+tests/short_copy_wb_drop
 tests/killed_write_mmap
 tests/stale_write_mapping
 tests/aio_dio_partial
