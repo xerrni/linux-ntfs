@@ -10,12 +10,19 @@
  * allocates the whole cluster, and the rest of the cluster must still read
  * as zeroes afterwards, not as the old contents of the reused clusters.
  *
- * The window between the short copy and ->iomap_end() is a few
- * instructions wide.  A debug patch for the kernel
- * (patches/debug-short-copy-delay.diff) makes a writer named "ntfs_shortwb"
- * sleep 3 s there after a short copy; without it the test passes by luck.
+ * With "second" as the third argument, the write covers two clusters (or
+ * pages) and the copy stops 512 bytes into the last page of the second.
+ * iomap marks that page dirty before ->put_folio() records how far the
+ * copy got, so writeback of the first page meanwhile can map both clusters.
  *
- * Usage: short_copy_wb_drop FILE CLUSTER_SIZE
+ * Both windows are narrow.  A debug patch for the kernel
+ * (patches/debug-short-copy-delay.diff) makes a writer named "ntfs_shortwb"
+ * sleep 3 s in ->put_folio() after a copy that ends inside a page, and 3 s
+ * before ->iomap_end() after a short copy; without it the test passes by
+ * luck.  The parent's sync_file_range() runs during the first sleep and
+ * waits for the folio, its fadvise(DONTNEED) during the second.
+ *
+ * Usage: short_copy_wb_drop FILE CLUSTER_SIZE [second]
  * Exit status 0 when the cluster reads back right, 1 on wrong data, 2 on
  * a setup error.
  */
@@ -45,15 +52,15 @@ int main(int argc, char **argv)
 	off_t off;
 	pid_t pid;
 
-	if (argc != 3)
+	if (argc < 3 || argc > 4 || (argc == 4 && strcmp(argv[3], "second")))
 		return 2;
 	cs = atol(argv[2]);
 	unit = cs > pg ? cs : pg;
 	size = 32 * unit;
 	off = 8 * unit;
-	len = unit;
-	/* the copy stops 512 bytes into the last page of the first cluster */
-	copy = unit - pg + 512;
+	len = argc == 4 ? 2 * unit : unit;
+	/* the copy stops 512 bytes into the last page of the write */
+	copy = len - pg + 512;
 
 	fd = open(argv[1], O_RDWR | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0)

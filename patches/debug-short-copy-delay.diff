@@ -8,7 +8,21 @@
  #include <linux/sizes.h>
  #include <linux/workqueue.h>
  #include <linux/writeback.h>
-@@ -999,6 +1000,13 @@
+@@ -80,6 +81,13 @@
+ 				    offset2,
+ 				    folio_size(folio));
+ 	}
++	/* debug only: hold a short copy's folio for a reproducer */
++	if (len && (pos + len) & (PAGE_SIZE - 1) &&
++	    !strcmp(current->comm, "ntfs_shortwb")) {
++		pr_info("ntfs debug: short copy to %lld, holding the folio\n",
++			pos + len);
++		msleep(3000);
++	}
+ 	/* [pos, pos + len) is copied, or zeroed, and dirty */
+ 	if (len) {
+ 		write_lock_irqsave(&ni->size_lock, flags);
+@@ -999,6 +1007,13 @@
  	if (iomap->type == IOMAP_INLINE)
  		return ntfs_write_iomap_end_resident(inode, pos, length,
  						     written, flags, iomap);
