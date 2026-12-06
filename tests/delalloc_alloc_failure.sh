@@ -27,6 +27,23 @@ for f in failslab fail_page_alloc; do
 	echo "${FAULT_VERBOSE:-1}" > /sys/kernel/debug/$f/verbose
 done
 echo 0 > /sys/kernel/debug/fail_page_alloc/min-order
+# Count the failed allocations with a kretprobe on ntfs_cluster_alloc(): its
+# error message is rate limited (10 per 5 s), so counting it in dmesg can
+# miss the hit (seen at c65536, run 45601754830). Falls back to dmesg when
+# the kernel has no kprobe events.
+T=/sys/kernel/tracing
+mountpoint -q $T || mount -t tracefs none $T 2>/dev/null
+PROBE=
+# shellcheck disable=SC2016 # $retval is for the kernel, not the shell
+if echo 'r:ntfstest/clalloc ntfs_cluster_alloc ret=$retval:s64' >> $T/kprobe_events 2>/dev/null; then
+	echo 'ret == -12' > $T/events/ntfstest/clalloc/filter
+	echo 1 > $T/events/ntfstest/clalloc/enable
+	PROBE=$T/trace
+	echo "counting failed allocations with a kretprobe"
+else
+	echo "no kprobe events: counting the rate-limited kernel message"
+fi
+export PROBE
 IMG=/mnt/allocfail.img
 for cs in $CLUSTERS; do
 	tag="alloc failure c$cs"
@@ -41,12 +58,17 @@ for cs in $CLUSTERS; do
 	free1=$(stat -f -c %f "$M")
 	resv=$((free0 - free1))
 	echo "A reserved $resv clusters (free $free0 -> $free1)"
-	sleep 6	# kernel messages are rate limited (10 per 5 s); the scan needs them
+	# kernel messages are rate limited (10 per 5 s); the dmesg count needs them
+	[ -n "$PROBE" ] || sleep 6
 	python3 - "$M" $unit > "$W"/scan.txt <<'PY'
 import os, subprocess, sys
 mnt, unit = sys.argv[1], int(sys.argv[2])
 MSG = "Failed to allocate clusters, aborting (error -12)"
+PROBE = os.environ.get("PROBE")
 def kmsg_count():
+    if PROBE:	# kretprobe hits, not rate limited
+        with open(PROBE) as f:
+            return sum(" clalloc:" in line for line in f)
     return subprocess.run(["dmesg"], capture_output=True, text=True).stdout.count(MSG)
 NTH = os.open("/proc/thread-self/fail-nth", os.O_RDWR)
 def nth(v=None):
@@ -147,5 +169,9 @@ PY
 	run_ntfsck $IMG "allocfail-c$cs"
 done
 rm -f $IMG
+if [ -n "$PROBE" ]; then
+	echo 0 > $T/events/ntfstest/clalloc/enable
+	echo '-:ntfstest/clalloc' >> $T/kprobe_events
+fi
 DMESG_IGNORE="${DMESG_IGNORE:+$DMESG_IGNORE|}FAULT_INJECTION" dmesg_check
 echo "### done"
