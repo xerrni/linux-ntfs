@@ -36,8 +36,8 @@
 # btrfs/901-905 are btrfs/232 with one group of fsstress operations each
 # (truncate, zero range, clone/dedupe, punch/insert/collapse, copy/splice),
 # 906 only the common operations; 907-909 dontcache writes, setattr and
-# other writes; 910 all operations as 232; one per shard.
-FSTESTS_TESTS=${FSTESTS_TESTS:-$(printf 'btrfs/9%s ' 07 08 09 10 07 08 09 10 07 08 09 10 07 08 09 10)}
+# other writes; 910 all operations as 232. Now: 910 on every shard.
+FSTESTS_TESTS=${FSTESTS_TESTS:-$(printf 'btrfs/910 %.0s' $(seq 16))}
 FSTESTS_ITER=${FSTESTS_ITER:-12}
 SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}

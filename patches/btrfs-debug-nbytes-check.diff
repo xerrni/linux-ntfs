@@ -1,0 +1,90 @@
+diff --git a/fs/btrfs/inode.c b/fs/btrfs/inode.c
+index 906b1cf3860..d490ded2333 100644
+--- a/fs/btrfs/inode.c
++++ b/fs/btrfs/inode.c
+@@ -4283,6 +4283,76 @@ static noinline int btrfs_update_inode_item(struct btrfs_trans_handle *trans,
+ 	return 0;
+ }
+ 
++/*
++ * CI DEBUG ONLY, never sent: compare the inode's byte count with the sum of
++ * its file extent items whenever it is written, when no ordered extent of the
++ * inode is in flight, and report the first mismatches with a stack trace.
++ */
++static void btrfs_debug_check_nbytes(struct btrfs_inode *inode)
++{
++	static atomic_t reports = ATOMIC_INIT(0);
++	struct btrfs_root *root = inode->root;
++	struct btrfs_path *path;
++	struct btrfs_key key;
++	u64 sum = 0, nbytes;
++	bool busy;
++	int ret;
++
++	if (!S_ISREG(inode->vfs_inode.i_mode) ||
++	    !btrfs_is_fstree(btrfs_root_id(root)) ||
++	    atomic_read(&reports) >= 20)
++		return;
++	spin_lock(&inode->ordered_tree_lock);
++	busy = !RB_EMPTY_ROOT(&inode->ordered_tree);
++	spin_unlock(&inode->ordered_tree_lock);
++	if (busy)
++		return;
++	path = btrfs_alloc_path();
++	if (!path)
++		return;
++	key.objectid = btrfs_ino(inode);
++	key.type = BTRFS_EXTENT_DATA_KEY;
++	key.offset = 0;
++	ret = btrfs_search_slot(NULL, root, &key, path, 0, 0);
++	if (ret < 0)
++		goto out;
++	while (1) {
++		struct extent_buffer *leaf = path->nodes[0];
++		struct btrfs_file_extent_item *fi;
++		int slot = path->slots[0];
++
++		if (slot >= btrfs_header_nritems(leaf)) {
++			ret = btrfs_next_leaf(root, path);
++			if (ret < 0)
++				goto out;
++			if (ret > 0)
++				break;
++			continue;
++		}
++		btrfs_item_key_to_cpu(leaf, &key, slot);
++		if (key.objectid != btrfs_ino(inode) ||
++		    key.type != BTRFS_EXTENT_DATA_KEY)
++			break;
++		fi = btrfs_item_ptr(leaf, slot, struct btrfs_file_extent_item);
++		if (btrfs_file_extent_type(leaf, fi) == BTRFS_FILE_EXTENT_INLINE)
++			sum += btrfs_file_extent_ram_bytes(leaf, fi);
++		else if (btrfs_file_extent_disk_bytenr(leaf, fi))
++			sum += btrfs_file_extent_num_bytes(leaf, fi);
++		path->slots[0]++;
++	}
++	nbytes = inode_get_bytes(&inode->vfs_inode);
++	if (nbytes != sum && atomic_inc_return(&reports) <= 20) {
++		btrfs_warn(root->fs_info,
++"NBYTES-CHECK root %llu ino %llu nbytes %llu extents %llu diff %lld i_size %lld disk_i_size %llu",
++			   btrfs_root_id(root), btrfs_ino(inode), nbytes, sum,
++			   (long long)(nbytes - sum),
++			   i_size_read(&inode->vfs_inode), inode->disk_i_size);
++		dump_stack();
++	}
++out:
++	btrfs_free_path(path);
++}
++
+ /*
+  * copy everything in the in-memory inode into the btree.
+  */
+@@ -4293,6 +4363,8 @@ int btrfs_update_inode(struct btrfs_trans_handle *trans,
+ 	struct btrfs_fs_info *fs_info = root->fs_info;
+ 	int ret;
+ 
++	btrfs_debug_check_nbytes(inode);
++
+ 	/*
+ 	 * If the inode is a free space inode, we can deadlock during commit
+ 	 * if we put it into the delayed code.
