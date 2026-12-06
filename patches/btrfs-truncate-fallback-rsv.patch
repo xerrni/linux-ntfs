@@ -1,0 +1,30 @@
+--- a/fs/btrfs/inode.c	2026-12-06 15:59:42.306813534 +0100
++++ b/fs/btrfs/inode.c	2026-12-06 15:59:42.330775374 +0100
+@@ -7877,8 +7877,17 @@
+ 	/*
+ 	 * 1 for the truncate slack space
+ 	 * 1 for updating the inode.
++	 *
++	 * Like unlink, a truncate is how space is freed, so do not let it fail
++	 * on a full filesystem or on a qgroup limit: fall back to the global
++	 * reserve and do not enforce qgroup limits. A failure here comes after
++	 * truncate_setsize() and after the ordered extents past the new size
++	 * completed with the new i_size, which lowered disk_i_size below the
++	 * file extent items we have not dropped, and btrfs_setsize() resets
++	 * i_size to it, leaving extent items past EOF without the inode's
++	 * PREALLOC flag.
+ 	 */
+-	trans = btrfs_start_transaction(root, 2);
++	trans = btrfs_start_transaction_fallback_global_rsv(root, 2);
+ 	if (IS_ERR(trans)) {
+ 		ret = PTR_ERR(trans);
+ 		goto out;
+@@ -7928,7 +7937,7 @@
+ 		btrfs_end_transaction(trans);
+ 		btrfs_btree_balance_dirty(fs_info);
+ 
+-		trans = btrfs_start_transaction(root, 2);
++		trans = btrfs_start_transaction_fallback_global_rsv(root, 2);
+ 		if (IS_ERR(trans)) {
+ 			ret = PTR_ERR(trans);
+ 			trans = NULL;
