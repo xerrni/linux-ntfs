@@ -1,0 +1,100 @@
+From a4809f2f88ca8279538f39a734f04738ad2d787c Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sun, 6 Dec 2026 16:31:40 +0100
+Subject: [PATCH] btrfs: test a shrinking truncate close to the qgroup limit
+
+A shrinking truncate that failed with EDQUOT after the ordered extent
+of the dirty block at the new EOF had lowered disk_i_size left the file
+extent items past the new EOF in place, and a later write past EOF then
+made btrfs check report "nbytes wrong". The test truncates a file with
+qgroup headroom from 0 to 192 KiB, one file per headroom, writes past
+the new EOF, and lets the fsck at the end check the byte counts.
+---
+ tests/btrfs/368     | 65 +++++++++++++++++++++++++++++++++++++++++++++
+ tests/btrfs/368.out |  2 ++
+ 2 files changed, 67 insertions(+)
+ create mode 100755 tests/btrfs/368
+ create mode 100644 tests/btrfs/368.out
+
+diff --git a/tests/btrfs/368 b/tests/btrfs/368
+new file mode 100755
+index 00000000..a644a709
+--- /dev/null
++++ b/tests/btrfs/368
+@@ -0,0 +1,65 @@
++#! /bin/bash
++# SPDX-License-Identifier: GPL-2.0
++# Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
++#
++# FS QA Test 368
++#
++# Test that a shrinking truncate close to the qgroup limit keeps the number
++# of bytes used by the file right. The truncate used to fail with EDQUOT
++# after the ordered extent of the dirty block at the new EOF had lowered
++# disk_i_size to the new size, which left the file extent items past the
++# new EOF in place. A later write past EOF then added its length to the
++# inode's byte count without subtracting the extents it replaced, and
++# "btrfs check" reported "nbytes wrong".
++#
++. ./common/preamble
++_begin_fstest auto quick qgroup limit
++
++. ./common/filter
++
++_require_scratch
++_require_qgroup_rescan
++
++_fixed_by_kernel_commit xxxxxxxxxxxx \
++	"btrfs: do not fail a shrinking truncate on the qgroup limit"
++
++_scratch_mkfs >> "$seqres.full" 2>&1 || _fail "mkfs failed"
++_scratch_mount
++blksz=$(_get_block_size "$SCRATCH_MNT")
++$BTRFS_UTIL_PROG quota enable "$SCRATCH_MNT" >> "$seqres.full"
++_qgroup_rescan "$SCRATCH_MNT" >> "$seqres.full"
++
++old_size=$((64 * blksz))
++# Inside a block, so that the truncate writes that block back first.
++new_size=$((24 * blksz + 2160))
++
++# The truncate fails only when the qgroup headroom fits the write of the
++# block at the new EOF but not the truncate's transaction, a window that
++# depends on the node size: try every headroom up to 192 KiB, each on its
++# own file.
++for ((headroom = 0; headroom <= 196608; headroom += 4096)); do
++	f=$SCRATCH_MNT/file.$headroom
++	$XFS_IO_PROG -f -c "pwrite -S 0xcd 0 $old_size" -c fsync "$f" \
++		>> "$seqres.full"
++	sync
++	rfer=$($BTRFS_UTIL_PROG qgroup show --raw "$SCRATCH_MNT" |
++		awk '$1 == "0/5" { print $2 }')
++	$BTRFS_UTIL_PROG qgroup limit $((rfer + headroom)) 0/5 "$SCRATCH_MNT"
++	# Errors are expected here: either step can hit the limit.
++	{
++		$XFS_IO_PROG -c "pwrite -S 0xef $((new_size / blksz * blksz)) $blksz" "$f"
++		$XFS_IO_PROG -c "truncate $new_size" "$f"
++	} >> "$seqres.full" 2>&1
++	echo "headroom $headroom: size $(stat -c %s "$f")" >> "$seqres.full"
++	$BTRFS_UTIL_PROG qgroup limit none 0/5 "$SCRATCH_MNT"
++	# A write past the new EOF, over the old extents if they are still
++	# there.
++	size=$(stat -c %s "$f")
++	$XFS_IO_PROG -c "pwrite -S 0x11 $(((size + blksz - 1) / blksz * blksz)) 1M" \
++		-c fsync "$f" >> "$seqres.full"
++done
++
++# The fsck at the end of the test checks the files' byte counts.
++echo "Silence is golden"
++status=0
++exit
+diff --git a/tests/btrfs/368.out b/tests/btrfs/368.out
+new file mode 100644
+index 00000000..57f74658
+--- /dev/null
++++ b/tests/btrfs/368.out
+@@ -0,0 +1,2 @@
++QA output created by 368
++Silence is golden
+-- 
+2.56.1
+

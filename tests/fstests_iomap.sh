@@ -32,8 +32,8 @@
 # "check -g quick" on btrfs, as run locally for the btrfs COW direct write
 # fix (without btrfs/142 and 143, which hang in a VM), on btrfs_4k only
 # This branch runs btrfs/367 and btrfs/366 once each.
-FSTESTS_TESTS=${FSTESTS_TESTS:-btrfs/367 btrfs/366}
-FSTESTS_ITER=${FSTESTS_ITER:-1}
+FSTESTS_TESTS=${FSTESTS_TESTS:-btrfs/368 btrfs/367 btrfs/366}
+FSTESTS_ITER=${FSTESTS_ITER:-3}
 SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}
 TTIMEOUT=${FSTESTS_TEST_TIMEOUT:-900}
