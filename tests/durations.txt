@@ -6,7 +6,7 @@ sparse_cu_crafted 310
 stale_wb_race 243
 delalloc_zero_race 123
 sparse_cu_rw 121
-delalloc_rollback_zero_failure 120
+delalloc_rollback_failure 120
 ntfs_compressed_frag_write 55
 delalloc_alloc_failure 34
 delalloc_tail_zero_failure 14

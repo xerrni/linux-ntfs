@@ -115,7 +115,7 @@ its usage with `--help`.
 | delalloc_failed_write | a failed buffered write into a hole releases its reservation |
 | delalloc_partial_fail | a failed unaligned write into a hole leaves at most its two zeroed edge clusters allocated, also with 1 KiB and 2 KiB clusters, and no old data |
 | delalloc_st_blocks | st_blocks with delayed allocation matches what it is after writeback and remount |
-| delalloc_rollback_zero_failure | the rollback of a failed buffered write whose zeroing of the rest of the write fails (injected ENOMEM) releases the delalloc clusters whose folios it drops, inside the file and past its end |
+| delalloc_rollback_failure | a failed buffered write whose rollback fails part way (injected ENOMEM in its zeroing or its initialized size update) releases the delalloc clusters whose folios the rollback dropped |
 | delalloc_tail_zero_failure | a short buffered write whose zeroing of the rest of its cluster fails (injected ENOMEM) makes the next fsync() fail |
 | delalloc_zero_race | writes into holes racing with FIEMAP_FLAG_SYNC writeback never expose old disk contents |
 | hole_fill_stale | direct I/O writes and write faults into holes never expose old disk contents |
