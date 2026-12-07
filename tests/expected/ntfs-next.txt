@@ -12,6 +12,7 @@ delalloc_alloc_failure fail
 delalloc_failed_write fail
 delalloc_leak_edges fail
 delalloc_partial_fail fail
+delalloc_rollback_zero_failure fail
 delalloc_st_blocks fail
 delalloc_tail_zero_failure fail
 delalloc_zero_race fail
