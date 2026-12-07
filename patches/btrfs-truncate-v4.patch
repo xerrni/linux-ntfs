@@ -1,0 +1,137 @@
+From eb06056f90ff347e7a5cdaedd84dbaed7b6395f7 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Mon, 7 Dec 2026 14:19:06 +0100
+Subject: [PATCH 1/2] btrfs: keep the size when truncating a compressed inline
+ extent fails
+
+A shrinking truncate cannot shrink a compressed inline extent in place, so
+btrfs_truncate_inode_items() returns BTRFS_NEED_TRUNCATE_BLOCK and
+btrfs_truncate() sets disk_i_size to control.last_size before it calls
+btrfs_truncate_block() outside the transaction. Nothing was deleted at that
+point, so last_size is still the new size, while the inline extent holds the
+old data up to its end. If btrfs_truncate_block() then fails, for example
+with -EDQUOT or -ENOSPC when it reserves space for the block,
+btrfs_setsize() sets i_size to that disk_i_size: the truncate returns the
+error, but the file has the new size. The next inode update writes that size
+to the inode item, and the inline extent still holds the old bytes past it,
+which a read through mmap of the last page returns.
+
+Keep last_size at the end of the inline extent when bailing out, so that a
+failed truncate leaves the size as it was. A 3000-byte file in a compressed
+inline extent, truncated to 1000 bytes in a subvolume 16 KiB under its
+qgroup limit with the truncate transactions allowed to use the global
+reserve, kept a size of 1000 after the -EDQUOT, and 2000 old bytes showed
+past EOF after a touch and drop_caches. With this change it keeps its 3000
+bytes.
+
+Fixes: ddfae63cc8e0 ("btrfs: move btrfs_truncate_block out of trans handle")
+Cc: stable@vger.kernel.org
+---
+ fs/btrfs/inode-item.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/fs/btrfs/inode-item.c b/fs/btrfs/inode-item.c
+index a864f8c9972..ea92ea166f5 100644
+--- a/fs/btrfs/inode-item.c
++++ b/fs/btrfs/inode-item.c
+@@ -601,9 +601,16 @@ int btrfs_truncate_inode_items(struct btrfs_trans_handle *trans,
+ 				btrfs_truncate_item(trans, path, size, 1);
+ 			} else if (!del_item) {
+ 				/*
+-				 * We have to bail so the last_size is set to
+-				 * just before this extent.
++				 * We have to bail so the caller can truncate
++				 * the block outside the transaction. The
++				 * extent keeps all its data until then. If
++				 * that fails, btrfs_setsize() sets i_size to
++				 * the disk_i_size btrfs_truncate() set from
++				 * last_size, so last_size must not end inside
++				 * the extent.
+ 				 */
++				control->last_size = max(control->last_size,
++							 item_end + 1);
+ 				ret = BTRFS_NEED_TRUNCATE_BLOCK;
+ 				break;
+ 			} else {
+-- 
+2.56.1
+
+
+From f150ca96f1adf6ba012f7fbbf2261704d4f90f47 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sun, 6 Dec 2026 16:30:33 +0100
+Subject: [PATCH 2/2] btrfs: do not enforce qgroup limits on truncate
+ transactions
+
+btrfs_setsize() calls truncate_setsize() before btrfs_truncate().
+btrfs_truncate() then writes back and waits for the ordered extents at
+and past the new EOF, whose completion calls
+btrfs_inode_safe_disk_i_size_write(inode, 0) and lowers disk_i_size to
+the new i_size. If btrfs_start_transaction() then fails with -EDQUOT
+near a qgroup limit, no extent items are dropped, yet btrfs_setsize()
+resets i_size to the lowered disk_i_size. The inode is left with extent
+items past EOF and no BTRFS_INODE_PREALLOC flag.
+
+btrfs_set_extent_delalloc() and btrfs_dirty_folio() assume such an
+inode has no extents past EOF and mark writes past EOF with
+EXTENT_DELALLOC_NEW without searching the tree. Since commit
+2766ff61762c ("btrfs: update the number of bytes used by an inode
+atomically"), buffered COW completion adds EXTENT_DELALLOC_NEW bytes to
+nbytes without subtracting the extents it drops, so "btrfs check"
+reports "nbytes wrong" (seen in 11 of 360 btrfs/232 runs).
+
+Like unlink, truncate frees space and should not fail on qgroup limits.
+Start the truncate transactions with
+btrfs_start_transaction_fallback_global_rsv(), which skips qgroup
+enforcement and falls back to the global reserve. Rarer failures (an
+ordered extent I/O error or an exhausted global reserve) can still
+leave extent items past EOF.
+
+Fixes: 2766ff61762c ("btrfs: update the number of bytes used by an inode atomically")
+Cc: stable@vger.kernel.org # 5.11+
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/btrfs/inode.c | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/fs/btrfs/inode.c b/fs/btrfs/inode.c
+index c857884b515..d863270bf4b 100644
+--- a/fs/btrfs/inode.c
++++ b/fs/btrfs/inode.c
+@@ -7904,8 +7904,14 @@ static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback)
+ 	/*
+ 	 * 1 for the truncate slack space
+ 	 * 1 for updating the inode.
++	 *
++	 * Like unlink, a truncate frees space, so do not enforce qgroup limits
++	 * and use the global reserve if needed. Failing here would leave the
++	 * file extent items past the new size in place, while btrfs_setsize()
++	 * resets i_size to a disk_i_size that the ordered extents we waited
++	 * for may have lowered to the new size.
+ 	 */
+-	trans = btrfs_start_transaction(root, 2);
++	trans = btrfs_start_transaction_fallback_global_rsv(root, 2);
+ 	if (IS_ERR(trans)) {
+ 		ret = PTR_ERR(trans);
+ 		goto out;
+@@ -7955,7 +7961,7 @@ static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback)
+ 		btrfs_end_transaction(trans);
+ 		btrfs_btree_balance_dirty(fs_info);
+ 
+-		trans = btrfs_start_transaction(root, 2);
++		trans = btrfs_start_transaction_fallback_global_rsv(root, 2);
+ 		if (IS_ERR(trans)) {
+ 			ret = PTR_ERR(trans);
+ 			trans = NULL;
+@@ -7990,7 +7996,7 @@ static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback)
+ 					   inode->vfs_inode.i_size, (u64)-1);
+ 		if (ret)
+ 			goto out;
+-		trans = btrfs_start_transaction(root, 1);
++		trans = btrfs_start_transaction_fallback_global_rsv(root, 1);
+ 		if (IS_ERR(trans)) {
+ 			ret = PTR_ERR(trans);
+ 			goto out;
+-- 
+2.56.1
+

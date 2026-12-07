@@ -24,7 +24,7 @@
 . "$HARNESS/guest_lib.sh"
 mountpoint -q /mnt || mount -t tmpfs -o size=1200m tmpfs /mnt
 IMG=/mnt/btrfs-rewrite.img
-RUNS=${RUNS:-3}
+RUNS=${RUNS:-1}
 FUNCS="btrfs_get_extent btrfs_new_extent_direct btrfs_reserve_extent"
 T=/sys/kernel/tracing
 mountpoint -q $T || mount -t tracefs nodev $T 2>/dev/null
@@ -87,11 +87,14 @@ profile() {	# profile on|off|show
 	esac
 }
 
-extent_items() {	# FILE: its EXTENT_DATA items in the committed fs tree
-	local ino
+# FILE: its EXTENT_DATA items in the leaves of the committed fs tree, then
+# the keys internal nodes print for them ("leaf items/node keys")
+extent_items() {
+	local ino dump
 	ino=$(stat -c %i "$1")
 	umount "$M" &&
-	btrfs inspect-internal dump-tree -t 5 $IMG | grep -c "key ($ino EXTENT_DATA "
+	dump=$(btrfs inspect-internal dump-tree -t 5 $IMG)
+	echo "$(grep -c "item [0-9]* key ($ino EXTENT_DATA " <<< "$dump")/$(grep "key ($ino EXTENT_DATA " <<< "$dump" | grep -vc "item [0-9]* key")"
 	mount -o loop $IMG "$M"
 }
 
@@ -106,6 +109,7 @@ run_case() {	# run_case CASE RUN|prof
 	   ! pywrite every-other "$M/f" $size; then
 		fail "$tag setup"; umount "$M"; return
 	fi
+	echo "$tag: $(extent_items "$M/f") extent items (leaf/node) before the rewrite"
 	len=$size
 	if [ "$case" = frag-free ]; then
 		btrfs filesystem sync "$M"

@@ -1,27 +1,30 @@
-From a87837151e289b232d09bcefbf446a3a14982f06 Mon Sep 17 00:00:00 2001
+From c8d44afd12323894bc11dff3669b49ec71cb261b Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sun, 6 Dec 2026 16:31:40 +0100
-Subject: [PATCH] btrfs: test a shrinking truncate close to the qgroup limit
+Subject: [PATCH 7/7] btrfs: test a shrinking truncate close to the qgroup
+ limit
 
-A shrinking truncate that failed with EDQUOT after the ordered extent
-of the dirty block at the new EOF had lowered disk_i_size left the file
-extent items past the new EOF in place, and a later write past EOF then
-made btrfs check report "nbytes wrong". The test truncates a file with
-qgroup headroom from 0 to 192 KiB, one file per headroom, writes past
-the new EOF, and lets the fsck at the end check the byte counts.
+If a shrinking truncate fails with EDQUOT after the ordered extent of
+the dirty block at the new EOF has lowered disk_i_size, file extent
+items past the new EOF stay in place. A later write past EOF then makes
+btrfs check report "nbytes wrong". The test truncates one file per
+qgroup headroom from 0 to 192 KiB, writes past the new EOF, and lets
+the fsck at the end check the byte counts.
+
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
- tests/btrfs/368     | 65 +++++++++++++++++++++++++++++++++++++++++++++
+ tests/btrfs/368     | 68 +++++++++++++++++++++++++++++++++++++++++++++
  tests/btrfs/368.out |  2 ++
- 2 files changed, 67 insertions(+)
+ 2 files changed, 70 insertions(+)
  create mode 100755 tests/btrfs/368
  create mode 100644 tests/btrfs/368.out
 
 diff --git a/tests/btrfs/368 b/tests/btrfs/368
 new file mode 100755
-index 00000000..2356d4f4
+index 00000000..2ef2812a
 --- /dev/null
 +++ b/tests/btrfs/368
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,68 @@
 +#! /bin/bash
 +# SPDX-License-Identifier: GPL-2.0
 +# Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
@@ -39,8 +42,6 @@ index 00000000..2356d4f4
 +. ./common/preamble
 +_begin_fstest auto quick qgroup limit
 +
-+. ./common/filter
-+
 +_require_scratch
 +_require_qgroup_rescan
 +
@@ -56,18 +57,24 @@ index 00000000..2356d4f4
 +old_size=$((64 * blksz))
 +# Inside a block, so that the truncate writes that block back first.
 +new_size=$((24 * blksz + 2160))
++max_headroom=196608
++# Every file keeps its old blocks plus the 1M written past its new EOF.
++nr_files=$((max_headroom / blksz + 1))
++_require_fs_space "$SCRATCH_MNT" \
++	$((nr_files * (old_size + blksz + 1048576) / 1024 + 65536))
 +
 +# The truncate fails only when the qgroup headroom fits the write of the
 +# block at the new EOF but not the truncate's transaction, a window that
-+# depends on the node size: try every headroom up to 192 KiB, each on its
-+# own file.
-+for ((headroom = 0; headroom <= 196608; headroom += 4096)); do
++# depends on the node size: try every headroom up to 192 KiB in steps of a
++# block, each on its own file.
++for ((headroom = 0; headroom <= max_headroom; headroom += blksz)); do
 +	f=$SCRATCH_MNT/file.$headroom
-+	$XFS_IO_PROG -f -c "pwrite -S 0xcd 0 $old_size" -c fsync "$f" \
-+		>> "$seqres.full"
-+	sync
++	$XFS_IO_PROG -f -c "pwrite -S 0xcd 0 $old_size" "$f" >> "$seqres.full"
++	# Qgroup numbers are only updated when the transaction commits.
++	_scratch_sync
++	# shellcheck disable=SC2016 # $1 and $2 are awk fields
 +	rfer=$($BTRFS_UTIL_PROG qgroup show --raw "$SCRATCH_MNT" |
-+		awk '$1 == "0/5" { print $2 }')
++		$AWK_PROG '$1 == "0/5" { print $2 }')
 +	$BTRFS_UTIL_PROG qgroup limit $((rfer + headroom)) 0/5 "$SCRATCH_MNT"
 +	# Errors are expected here: either step can hit the limit.
 +	{
@@ -80,13 +87,12 @@ index 00000000..2356d4f4
 +	# there.
 +	size=$(stat -c %s "$f")
 +	$XFS_IO_PROG -c "pwrite -S 0x11 $(((size + blksz - 1) / blksz * blksz)) 1M" \
-+		-c fsync "$f" >> "$seqres.full"
++		"$f" >> "$seqres.full"
 +done
 +
 +# The fsck at the end of the test checks the files' byte counts.
 +echo "Silence is golden"
-+status=0
-+exit
++_exit 0
 diff --git a/tests/btrfs/368.out b/tests/btrfs/368.out
 new file mode 100644
 index 00000000..57f74658

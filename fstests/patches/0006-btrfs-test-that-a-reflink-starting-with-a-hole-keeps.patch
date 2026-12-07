@@ -1,0 +1,102 @@
+From d1468c7b3233b7dcbe7cf62aa0187ebcd813fc3f Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 5 Dec 2026 20:48:48 +0100
+Subject: [PATCH 6/7] btrfs: test that a reflink starting with a hole keeps
+ nbytes right
+
+A reflink whose source range starts with a hole drops the destination's
+extents under that hole in several transactions when there are many.
+The bytes dropped in a transaction that inserts no extent stayed in the
+destination's byte count, so stat() reported too many blocks and btrfs
+check reported "nbytes wrong". The test reflinks such a source over a
+file with 8000 small extents and checks the block count before and
+after a mount cycle; the fsck at the end checks it too.
+
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ tests/generic/819     | 62 +++++++++++++++++++++++++++++++++++++++++++
+ tests/generic/819.out |  3 +++
+ 2 files changed, 65 insertions(+)
+ create mode 100755 tests/generic/819
+ create mode 100644 tests/generic/819.out
+
+diff --git a/tests/generic/819 b/tests/generic/819
+new file mode 100755
+index 00000000..ba1b6905
+--- /dev/null
++++ b/tests/generic/819
+@@ -0,0 +1,62 @@
++#! /bin/bash
++# SPDX-License-Identifier: GPL-2.0
++# Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
++#
++# FS QA Test 819
++#
++# Test that a reflink whose source range starts with a hole keeps the number
++# of blocks used by the destination file right when it drops many extents of
++# the destination. Btrfs drops the extents under the hole in several
++# transactions when the block reserve of one runs out, and the bytes dropped
++# in a transaction that inserted no extent used to stay counted, so stat()
++# reported too many blocks and "btrfs check" reported "nbytes wrong".
++#
++. ./common/preamble
++_begin_fstest auto quick clone punch prealloc
++
++. ./common/reflink
++
++_require_scratch_reflink
++_require_xfs_io_command "falloc"
++_require_xfs_io_command "fpunch"
++_require_test_program "punch-alternating"
++
++_fixed_by_fs_commit btrfs xxxxxxxxxxxx \
++	"btrfs: update nbytes for every round of btrfs_replace_file_extents()"
++
++# Enough file extent items to fill several dozen leaves even with 64K nodes
++# on btrfs, so that dropping them takes more than one transaction. Btrfs
++# only hits this with the no-holes feature, the mkfs default since
++# btrfs-progs 5.15: without it the hole at the start of the source is an
++# extent item that every transaction inserts.
++nr_extents=32768
++
++_scratch_mkfs >> "$seqres.full" 2>&1 || _fail "mkfs failed"
++_scratch_mount
++blksz=$(_get_block_size "$SCRATCH_MNT")
++len=$((nr_extents * 2 * blksz))
++_require_fs_space "$SCRATCH_MNT" $((len / 1024 + 65536))
++
++{
++	# The destination has nr_extents separate extents: every other block
++	# of a preallocated range is punched out.
++	$XFS_IO_PROG -f -c "falloc 0 $len" "$SCRATCH_MNT/dst"
++	"$here/src/punch-alternating" "$SCRATCH_MNT/dst"
++	# The source is a hole over the destination's extents, then one block.
++	$XFS_IO_PROG -f -c "pwrite -S 0xab -b $blksz $len $blksz" \
++		"$SCRATCH_MNT/src"
++} >> "$seqres.full"
++# Commit the extents, so that the reflink has to drop them from the tree
++# rather than from a transaction that is still open.
++_scratch_sync
++_reflink_range "$SCRATCH_MNT/src" 0 "$SCRATCH_MNT/dst" 0 $((len + blksz)) \
++	>> "$seqres.full"
++
++# The destination now has only the cloned block.
++echo "blocks after reflink: $(($(stat -c %b "$SCRATCH_MNT/dst") * 512 / blksz))"
++# shellcheck disable=SC2119 # the mount options argument is optional
++_scratch_cycle_mount
++echo "blocks after mount cycle: $(($(stat -c %b "$SCRATCH_MNT/dst") * 512 / blksz))"
++
++# The fsck at the end of the test checks the inode's byte count too.
++_exit 0
+diff --git a/tests/generic/819.out b/tests/generic/819.out
+new file mode 100644
+index 00000000..f93fae74
+--- /dev/null
++++ b/tests/generic/819.out
+@@ -0,0 +1,3 @@
++QA output created by 819
++blocks after reflink: 1
++blocks after mount cycle: 1
+-- 
+2.56.1
+

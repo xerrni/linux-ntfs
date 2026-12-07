@@ -1,22 +1,18 @@
-From e4734ecd1da311675c121b6700ad56873db81dc5 Mon Sep 17 00:00:00 2001
+From 40a83dbf795e4af670a6a3cf38f8c006519b8701 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 2 Dec 2026 10:11:41 +0100
-Subject: [PATCH] btrfs: test that a direct IO rewrite does not keep old extent
- boundaries
+Subject: [PATCH 5/7] btrfs: test that a direct IO rewrite does not keep old
+ extent boundaries
 
-Test that a sequential direct IO rewrite of a file that small random
-direct IO writes have fragmented gets one extent per write again, instead
-of one new extent per old one. Since 7.3 direct writes to files with data
-checksums no longer fall back to buffered IO, so on such a kernel the
-rewrite keeps all 2048 file extent items of the fragmented file, and every
-write pays for one extent allocation per old extent.
+Test that a sequential direct IO rewrite of a file fragmented by small
+random direct IO writes allocates one extent per write instead of one
+per old extent. Since 7.3, checksummed direct writes no longer fall
+back to buffered IO, so on an unpatched kernel the fragmented file of
+2048 file extent items still has 2058 after the rewrite.
 
-Also test that a direct write that starts in a regular extent still fills
-the preallocated extent that follows it in place, which a fix must keep.
-
-The extent items are counted with dump-tree, not fiemap: fiemap merges
-extents that are next to each other on disk, and the small extents of a
-split rewrite usually are.
+Also test that a direct write starting in a regular extent still fills
+a following preallocated extent in place. Extent items are counted
+with dump-tree because fiemap merges extents that are adjacent on disk.
 
 This exercises a regression fixed by the following kernel patch:
 
@@ -24,18 +20,18 @@ This exercises a regression fixed by the following kernel patch:
 
 Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
- tests/btrfs/366     | 113 ++++++++++++++++++++++++++++++++++++++++++++
- tests/btrfs/366.out |   7 +++
- 2 files changed, 120 insertions(+)
+ tests/btrfs/366     | 116 ++++++++++++++++++++++++++++++++++++++++++++
+ tests/btrfs/366.out |   9 ++++
+ 2 files changed, 125 insertions(+)
  create mode 100755 tests/btrfs/366
  create mode 100644 tests/btrfs/366.out
 
 diff --git a/tests/btrfs/366 b/tests/btrfs/366
 new file mode 100755
-index 00000000..91031208
+index 00000000..2ed3a2dc
 --- /dev/null
 +++ b/tests/btrfs/366
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,116 @@
 +#! /bin/bash
 +# SPDX-License-Identifier: GPL-2.0
 +# Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
@@ -53,6 +49,8 @@ index 00000000..91031208
 +_begin_fstest auto quick rw prealloc
 +
 +_require_scratch
++# shellcheck disable=SC2119 # the block size argument is optional
++_require_odirect
 +# Zoned btrfs has no preallocation and limits extents to the zone append
 +# size, which can be smaller than the 1M writes.
 +_require_non_zoned_device "$SCRATCH_DEV"
@@ -66,52 +64,53 @@ index 00000000..91031208
 +_fixed_by_kernel_commit xxxxxxxxxxxx \
 +	"btrfs: do not split COW direct writes at old extent boundaries"
 +
-+# Count the file extent items of a file. Fiemap is no use here: it merges
-+# extents that are next to each other on disk, and the allocator places the
-+# small extents of a split rewrite next to each other.
++# Count the file extent items of a file on the unmounted scratch device.
++# Fiemap is no use here: it merges extents that are next to each other on
++# disk, and the allocator places the small extents of a split rewrite next
++# to each other. The pattern matches leaf items only, not the keys that
++# internal nodes print for their children.
 +count_file_extent_items()
 +{
-+	local ino
-+
-+	ino=$(stat -c "%i" "$1")
-+
-+	# dump-tree reads the tree from the device. Unmount first, so that it
-+	# sees all of it and no blocks that an earlier dump-tree left in the
-+	# page cache of the block device.
-+	_scratch_unmount
 +	$BTRFS_UTIL_PROG inspect-internal dump-tree -t 5 "$SCRATCH_DEV" | \
-+		grep -c "key ($ino EXTENT_DATA "
-+	_scratch_mount
++		grep -c "item [0-9]* key ($1 EXTENT_DATA "
 +}
 +
 +_scratch_mkfs >> "$seqres.full" 2>&1 || _fail "mkfs failed"
 +_scratch_mount
++# foo is 8M and written twice, bar is 2M: 64M leaves room for metadata.
++_require_fs_space "$SCRATCH_MNT" $((64 * 1024))
 +
 +blksz=$(_get_block_size "$SCRATCH_MNT")
-+nr_blocks=2048
-+size=$((nr_blocks * blksz))
++size=$((8 * 1024 * 1024))
++nr_blocks=$((size / blksz))
 +
-+# A file of 2048 blocks written with 1M direct writes.
++# An 8M file written with 1M direct writes.
 +$XFS_IO_PROG -f -d -c "pwrite -S 0xab -b 1M 0 $size" "$SCRATCH_MNT/foo" \
 +	>> "$seqres.full"
++ino=$(stat -c "%i" "$SCRATCH_MNT/foo")
 +
 +# Overwrite every other block with direct IO. Each write gets a new extent,
-+# so the file has 2048 file extent items after this.
++# so the file has one file extent item per block after this.
 +cmds=()
 +for ((i = 0; i < nr_blocks; i += 2)); do
 +	cmds+=(-c "pwrite -S 0xcd -b $blksz $((i * blksz)) $blksz")
 +done
-+{
-+	$XFS_IO_PROG -d "${cmds[@]}" "$SCRATCH_MNT/foo"
-+	echo "Extent items after the random writes:" \
-+		"$(count_file_extent_items "$SCRATCH_MNT/foo")"
-+} >> "$seqres.full"
++$XFS_IO_PROG -d "${cmds[@]}" "$SCRATCH_MNT/foo" >> "$seqres.full"
++# dump-tree reads the tree from the device. Unmount first, so that it sees
++# all of it and no blocks that an earlier dump-tree left in the page cache
++# of the block device.
++_scratch_unmount
++echo "Extent items after the random writes: $(count_file_extent_items "$ino")" \
++	>> "$seqres.full"
++_scratch_mount
 +
 +# Rewrite the whole file sequentially with 1M direct writes. Each write must
 +# get one extent, not one per extent it replaces.
 +$XFS_IO_PROG -d -c "pwrite -S 0xef -b 1M 0 $size" "$SCRATCH_MNT/foo" \
 +	>> "$seqres.full"
-+nr_extents=$(count_file_extent_items "$SCRATCH_MNT/foo")
++_scratch_unmount
++nr_extents=$(count_file_extent_items "$ino")
++_scratch_mount
 +echo "Extent items after the rewrite: $nr_extents" >> "$seqres.full"
 +max_extents=$((size / (1024 * 1024)))
 +if [ "$nr_extents" -gt "$max_extents" ]; then
@@ -121,10 +120,10 @@ index 00000000..91031208
 +# A file with a 1M regular extent followed by a 1M preallocated extent.
 +$XFS_IO_PROG -f -d -c "pwrite -S 0xab -b 1M 0 1M" -c "falloc 1M 1M" \
 +	"$SCRATCH_MNT/bar" >> "$seqres.full"
-+# The helper runs dump-tree on the mounted device; unmounting drops what an
-+# earlier dump-tree left in the page cache of the block device.
-+_scratch_unmount
-+_scratch_mount
++# The helper runs dump-tree on the mounted device; the mount cycle drops
++# what an earlier dump-tree left in the page cache of the block device.
++# shellcheck disable=SC2119 # the mount options argument is optional
++_scratch_cycle_mount
 +prealloc_bytenr=$(_btrfs_get_file_extent_item_bytenr "$SCRATCH_MNT/bar" 1048576)
 +echo "Preallocated extent at disk bytenr $prealloc_bytenr" >> "$seqres.full"
 +
@@ -132,36 +131,38 @@ index 00000000..91031208
 +# write into the preallocated one, not allocate new space for it.
 +$XFS_IO_PROG -d -c "pwrite -S 0xcd -b 2M 0 2M" "$SCRATCH_MNT/bar" \
 +	>> "$seqres.full"
-+_scratch_unmount
-+_scratch_mount
++# shellcheck disable=SC2119 # the mount options argument is optional
++_scratch_cycle_mount
 +bytenr=$(_btrfs_get_file_extent_item_bytenr "$SCRATCH_MNT/bar" 1048576)
 +if [ "$bytenr" != "$prealloc_bytenr" ]; then
 +	echo "extent at 1M has disk bytenr ${bytenr:-none}, expected the preallocated $prealloc_bytenr"
 +fi
 +
-+# Check the data after reading it back from disk.
-+_scratch_unmount
-+_scratch_mount
++# Check the data and the sizes after reading them back from disk.
++# shellcheck disable=SC2119 # the mount options argument is optional
++_scratch_cycle_mount
 +echo "File foo:"
-+od -A n -t x1 "$SCRATCH_MNT/foo"
++_hexdump "$SCRATCH_MNT/foo"
 +echo "File bar:"
-+od -A n -t x1 "$SCRATCH_MNT/bar"
++_hexdump "$SCRATCH_MNT/bar"
 +
 +# success, all done
 +_exit 0
 diff --git a/tests/btrfs/366.out b/tests/btrfs/366.out
 new file mode 100644
-index 00000000..a78c3307
+index 00000000..39173ee4
 --- /dev/null
 +++ b/tests/btrfs/366.out
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,9 @@
 +QA output created by 366
 +File foo:
-+ ef ef ef ef ef ef ef ef ef ef ef ef ef ef ef ef
++000000 ef ef ef ef ef ef ef ef ef ef ef ef ef ef ef ef  >................<
 +*
++800000
 +File bar:
-+ cd cd cd cd cd cd cd cd cd cd cd cd cd cd cd cd
++000000 cd cd cd cd cd cd cd cd cd cd cd cd cd cd cd cd  >................<
 +*
++200000
 -- 
 2.56.1
 
