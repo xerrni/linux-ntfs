@@ -1,0 +1,109 @@
+From 5b51e968e182dce2b77b7b55b9966b6f8c3aacf8 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Mon, 7 Dec 2026 23:00:55 +0100
+Subject: [PATCH 2/3] btrfs: do not fail the inode update of setattr on the
+ qgroup limit
+
+btrfs_setattr() changes the size with btrfs_setsize() first, then runs
+setattr_copy() and btrfs_dirty_inode() to record the new times and the
+mode, which has the setuid and setgid bits cleared when the truncate
+was done by an unprivileged writer. btrfs_dirty_inode() joins the
+running transaction and updates the delayed inode. If the delayed inode
+was flushed after the size change, that update reserves metadata and
+enforces the qgroup limit, and so does the retry with
+btrfs_start_transaction(). Near the limit, the truncate then returns
+-EDQUOT although the size change was done, and the new times and the
+cleared setuid and setgid bits stay only in memory until the next
+inode update. If the inode is evicted before that, the bits come back.
+
+When the size was changed, let the retry use
+btrfs_start_transaction_fallback_global_rsv(), which does not enforce
+qgroup limits and falls back to the global reserve, as unlink does.
+Updating one inode item after a size change is bounded, and failing it
+leaves the inode in a worse state than going over the limit by one
+item.
+---
+ fs/btrfs/inode.c | 26 ++++++++++++++++++++------
+ 1 file changed, 20 insertions(+), 6 deletions(-)
+
+diff --git a/fs/btrfs/inode.c b/fs/btrfs/inode.c
+index c857884b515..4e730b55c40 100644
+--- a/fs/btrfs/inode.c
++++ b/fs/btrfs/inode.c
+@@ -401,7 +401,7 @@ static inline void btrfs_cleanup_ordered_extents(struct btrfs_inode *inode,
+ 	return btrfs_mark_ordered_io_finished(inode, offset, bytes, false);
+ }
+ 
+-static int btrfs_dirty_inode(struct btrfs_inode *inode);
++static int btrfs_dirty_inode(struct btrfs_inode *inode, bool global_rsv);
+ 
+ static int btrfs_init_inode_security(struct btrfs_trans_handle *trans,
+ 				     struct btrfs_new_inode_args *args)
+@@ -5465,6 +5465,7 @@ static int btrfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
+ {
+ 	struct inode *inode = d_inode(dentry);
+ 	struct btrfs_root *root = BTRFS_I(inode)->root;
++	bool size_changed = false;
+ 	int ret;
+ 
+ 	if (btrfs_root_readonly(root))
+@@ -5478,12 +5479,18 @@ static int btrfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 		ret = btrfs_setsize(inode, attr);
+ 		if (ret)
+ 			return ret;
++		size_changed = true;
+ 	}
+ 
+ 	if (attr->ia_valid) {
+ 		setattr_copy(idmap, inode, attr);
+ 		inode_inc_iversion(inode);
+-		ret = btrfs_dirty_inode(BTRFS_I(inode));
++		/*
++		 * The size change is already done, so failing now would return
++		 * an error for a truncate that happened, and lose the new times
++		 * and the cleared setuid and setgid bits on disk.
++		 */
++		ret = btrfs_dirty_inode(BTRFS_I(inode), size_changed);
+ 
+ 		if (!ret && attr->ia_valid & ATTR_MODE)
+ 			ret = posix_acl_chmod(idmap, dentry, inode->i_mode);
+@@ -6422,7 +6429,7 @@ static int btrfs_real_readdir(struct file *file, struct dir_context *ctx)
+  * FIXME, needs more benchmarking...there are no reasons other than performance
+  * to keep or drop this code.
+  */
+-static int btrfs_dirty_inode(struct btrfs_inode *inode)
++static int btrfs_dirty_inode(struct btrfs_inode *inode, bool global_rsv)
+ {
+ 	struct btrfs_root *root = inode->root;
+ 	struct btrfs_fs_info *fs_info = root->fs_info;
+@@ -6438,9 +6445,16 @@ static int btrfs_dirty_inode(struct btrfs_inode *inode)
+ 
+ 	ret = btrfs_update_inode(trans, inode);
+ 	if (ret == -ENOSPC || ret == -EDQUOT) {
+-		/* whoops, lets try again with the full transaction */
++		/*
++		 * Whoops, let's try again with the full transaction.  With
++		 * @global_rsv, do not enforce qgroup limits and fall back to the
++		 * global reserve, as for an unlink.
++		 */
+ 		btrfs_end_transaction(trans);
+-		trans = btrfs_start_transaction(root, 1);
++		if (global_rsv)
++			trans = btrfs_start_transaction_fallback_global_rsv(root, 1);
++		else
++			trans = btrfs_start_transaction(root, 1);
+ 		if (IS_ERR(trans))
+ 			return PTR_ERR(trans);
+ 
+@@ -6471,7 +6485,7 @@ static int btrfs_update_time(struct inode *inode, enum fs_update_time type,
+ 	dirty = inode_update_time(inode, type, flags);
+ 	if (dirty <= 0)
+ 		return dirty;
+-	return btrfs_dirty_inode(BTRFS_I(inode));
++	return btrfs_dirty_inode(BTRFS_I(inode), false);
+ }
+ 
+ /*
+-- 
+2.56.1
+

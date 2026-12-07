@@ -28,9 +28,10 @@
 # section and test pairs; the dmesg check runs in every part.
 # shardable
 . "$HARNESS/guest_lib.sh"
-# CI branch btrfs-369-ci only: btrfs/369, the failed truncate of a
-# compressed inline extent, with the default 16K nodes and with 64K nodes
-FSTESTS_TESTS=${FSTESTS_TESTS:-btrfs/369}
+# CI branch btrfs-k1-ci only: the quick btrfs qgroup tests, btrfs/368 and
+# 369, and the quick generic tests that check setuid clearing, for the
+# setattr inode update fix, with the default 16K nodes and with 64K nodes
+FSTESTS_TESTS=${FSTESTS_TESTS:-btrfs/017 btrfs/042 btrfs/091 btrfs/099 btrfs/119 btrfs/121 btrfs/122 btrfs/123 btrfs/126 btrfs/152 btrfs/153 btrfs/166 btrfs/171 btrfs/180 btrfs/190 btrfs/193 btrfs/210 btrfs/224 btrfs/230 btrfs/232 btrfs/262 btrfs/301 btrfs/316 btrfs/328 btrfs/331 btrfs/332 btrfs/340 btrfs/358 btrfs/368 btrfs/369 generic/128 generic/129 generic/193 generic/355 generic/513 generic/673 generic/674 generic/675 generic/683 generic/684 generic/685 generic/686 generic/687 generic/688}
 SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k,btrfs_n64k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}
 TTIMEOUT=${FSTESTS_TEST_TIMEOUT:-900}
