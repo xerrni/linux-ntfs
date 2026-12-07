@@ -31,9 +31,10 @@
 # CI branch btrfs-cow-dio-v2-ci only: the btrfs and generic tests of
 # "check -g quick" on btrfs, as run locally for the btrfs COW direct write
 # fix (without btrfs/142 and 143, which hang in a VM), on btrfs_4k only
-# This branch runs btrfs/367 and btrfs/366 once each.
-FSTESTS_TESTS=${FSTESTS_TESTS:-btrfs/368 btrfs/367 btrfs/366}
-FSTESTS_ITER=${FSTESTS_ITER:-3}
+# This branch runs the quick btrfs qgroup tests once each, for the fix that
+# keeps the size when truncating a compressed inline extent fails.
+FSTESTS_TESTS=${FSTESTS_TESTS:-btrfs/017 btrfs/042 btrfs/091 btrfs/099 btrfs/119 btrfs/121 btrfs/122 btrfs/123 btrfs/126 btrfs/152 btrfs/153 btrfs/166 btrfs/171 btrfs/180 btrfs/190 btrfs/193 btrfs/210 btrfs/224 btrfs/230 btrfs/232 btrfs/262 btrfs/301 btrfs/316 btrfs/328 btrfs/331 btrfs/332 btrfs/340 btrfs/358 btrfs/368}
+FSTESTS_ITER=${FSTESTS_ITER:-1}
 SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}
 TTIMEOUT=${FSTESTS_TEST_TIMEOUT:-900}
