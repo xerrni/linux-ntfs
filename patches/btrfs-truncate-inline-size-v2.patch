@@ -1,0 +1,58 @@
+From 47a8d0f49df889e4dc03b34a8919c7d080c98ae4 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Mon, 7 Dec 2026 14:19:06 +0100
+Subject: [PATCH] btrfs: keep the size when truncating a compressed inline
+ extent fails
+
+A shrinking truncate cannot shrink a compressed inline extent in place, so
+btrfs_truncate_inode_items() returns BTRFS_NEED_TRUNCATE_BLOCK and
+btrfs_truncate() sets disk_i_size to control.last_size before it calls
+btrfs_truncate_block() outside the transaction. Nothing was deleted at that
+point, so last_size is still the new size, while the inline extent holds
+the old data up to its end. If btrfs_truncate_block() then fails, for
+example with -EDQUOT or -ENOSPC when it reserves space for the block,
+btrfs_setsize() sets i_size to that disk_i_size: the truncate returns the
+error, but the file has the new size. The next inode update writes that
+size to the inode item, and the inline extent still holds the old bytes
+past it, which a read through mmap of the last page returns.
+
+Keep last_size at the end of the inline extent when bailing out, so that a
+failed truncate leaves the size as it was. A 3000-byte file in a compressed
+inline extent, truncated to 1000 bytes in a subvolume 16 KiB under its
+qgroup limit with the truncate transactions allowed to use the global
+reserve, kept a size of 1000 after the -EDQUOT, and 2000 old bytes showed
+past EOF after a touch and drop_caches. With this change it keeps its 3000
+bytes.
+
+Fixes: ddfae63cc8e0 ("btrfs: move btrfs_truncate_block out of trans handle")
+Cc: stable@vger.kernel.org
+---
+ fs/btrfs/inode-item.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/fs/btrfs/inode-item.c b/fs/btrfs/inode-item.c
+index a864f8c9972..ea92ea166f5 100644
+--- a/fs/btrfs/inode-item.c
++++ b/fs/btrfs/inode-item.c
+@@ -601,9 +601,16 @@ int btrfs_truncate_inode_items(struct btrfs_trans_handle *trans,
+ 				btrfs_truncate_item(trans, path, size, 1);
+ 			} else if (!del_item) {
+ 				/*
+-				 * We have to bail so the last_size is set to
+-				 * just before this extent.
++				 * We have to bail so the caller can truncate
++				 * the block outside the transaction. The
++				 * extent keeps all its data until then. If
++				 * that fails, btrfs_setsize() sets i_size to
++				 * the disk_i_size btrfs_truncate() set from
++				 * last_size, so last_size must not end inside
++				 * the extent.
+ 				 */
++				control->last_size = max(control->last_size,
++							 item_end + 1);
+ 				ret = BTRFS_NEED_TRUNCATE_BLOCK;
+ 				break;
+ 			} else {
+-- 
+2.56.1
+

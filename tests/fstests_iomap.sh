@@ -28,10 +28,10 @@
 # section and test pairs; the dmesg check runs in every part.
 # shardable
 . "$HARNESS/guest_lib.sh"
-# CI branch btrfs-fstests-v3-ci only: the three tests of the btrfs fstests
-# v3, on btrfs with the default 16K nodes and with 64K nodes, and on XFS
-FSTESTS_TESTS=${FSTESTS_TESTS:-btrfs/366 generic/819 btrfs/368}
-SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k,btrfs_n64k,xfs_4k}" | tr , ' ')
+# CI branch btrfs-369-ci only: btrfs/369, the failed truncate of a
+# compressed inline extent, with the default 16K nodes and with 64K nodes
+FSTESTS_TESTS=${FSTESTS_TESTS:-btrfs/369}
+SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k,btrfs_n64k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}
 TTIMEOUT=${FSTESTS_TEST_TIMEOUT:-900}
 if ! [ -x "${FSTESTS:-}/check" ]; then
