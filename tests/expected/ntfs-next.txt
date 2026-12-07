@@ -25,6 +25,7 @@ killed_short_write pass
 killed_short_write_wb fail
 killed_write_mmap pass
 mkwrite_past_init fail
+mmap_eof_extend pass
 # readahead_past_runlist: the read mapping past the end of the runlist; fixed
 # in ntfs-next by "ntfs: map a read past the end of the runlist as a hole".
 readahead_past_runlist pass
