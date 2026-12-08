@@ -10,6 +10,7 @@ delalloc_rollback_failure 120
 ntfs_compressed_frag_write 55
 delalloc_alloc_failure 34
 delalloc_tail_zero_failure 14
+truncate_shrink_failure 20
 delalloc_partial_fail 16
 delalloc_failed_write 13
 sparse_cu_read 12
