@@ -21,6 +21,10 @@
 #              direct write, so each short allocation starts a new mapping
 #              inside the same write (once, plus the profiled run; the
 #              rewrite is stopped after 600 s).
+#   frag-free-1w-pa  as frag-free-1w, but 4 KiB are first preallocated past
+#              the end of the file (fallocate -k), so the inode has
+#              BTRFS_INODE_PREALLOC and the rewrite walks the extent maps
+#              ahead of each mapping to find preallocated extents.
 # Times: wall clock and system CPU of the xfs_io process (getrusage).
 # Run it on the fast kernel flavour: the debug kernel's sanitizers dominate
 # the times.
@@ -113,6 +117,10 @@ run_case() {	# run_case CASE RUN|prof
 	   ! pywrite every-other "$M/f" $size; then
 		fail "$tag setup"; umount "$M"; return
 	fi
+	if [ "$case" = frag-free-1w-pa ] &&
+	   ! xfs_io -c "falloc -k $size 4k" "$M/f"; then
+		fail "$tag falloc"; umount "$M"; return
+	fi
 	echo "$tag: $(extent_items "$M/f") extent items (leaf/node) before the rewrite"
 	len=$size
 	if [ "$case" != frag-file ]; then
@@ -139,7 +147,7 @@ EOF
 	sync; echo 3 > /proc/sys/vm/drop_caches
 	[ "$run" = prof ] && profile on
 	bs=1m
-	[ "$case" = frag-free-1w ] && bs=$len
+	case $case in frag-free-1w*) bs=$len;; esac
 	if ! out=$(timed timeout 600 xfs_io -d -c "pwrite -q -b $bs 0 $len" "$M/f"); then
 		fail "$tag rewrite"
 	fi
@@ -154,9 +162,9 @@ EOF
 	umount "$M"
 }
 
-for case in frag-file frag-free frag-free-1w; do
+for case in frag-file frag-free frag-free-1w frag-free-1w-pa; do
 	runs=$RUNS
-	[ "$case" = frag-free-1w ] && runs=1
+	case $case in frag-free-1w*) runs=1;; esac
 	for run in $(seq 1 "$runs"); do
 		run_case $case "$run"
 	done
