@@ -9,3 +9,4 @@ __pycache__/
 *.pyc
 repro-out/
 results-*.txt
+tests/init_extend_stale

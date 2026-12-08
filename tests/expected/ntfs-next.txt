@@ -42,6 +42,9 @@ sparse_cu_read pass
 sparse_cu_rw pass
 stale_wb_race fail
 stale_write_mapping fail
+# init_extend_stale: a write raises initialized_size before its copy and
+# zeroes nothing from the old initialized size when it starts below it.
+init_extend_stale fail
 # truncate_shrink_failure: the shrink frees the clusters and writes the
 # smaller allocated size before the data size; fixed by "ntfs: write new
 # sizes before freeing clusters when shrinking".

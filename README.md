@@ -129,6 +129,7 @@ its usage with `--help`.
 | writeback_alloc_time | timing, not run by default: fsync() time and extent count of a 384 MiB buffered write into new space, contiguous and in 64 KiB free-space pieces, at 512 B, 4 KiB and 64 KiB clusters (run on the fast flavour) |
 | killed_write_mmap | a killed writer on a file with data past its initialized size, with a shared mapping made meanwhile: neither old data nor the mapped page's data lost |
 | stale_write_mapping | a buffered write whose delalloc mapping was allocated and its page reclaimed while its copy was blocked keeps a byte stored meanwhile through a shared mapping |
+| init_extend_stale | a buffered write that raises initialized_size over a delalloc cluster with one dirty block does not let a page fault read the cluster's old data while its copy is blocked and writeback allocated the cluster |
 | mmap_eof_extend | not run by default: bytes stored through a shared mapping past the end of file, in its page, read back as zeroes after a write past the page, a write inside the page or a truncate grows the file, right away and after a remount; ext4 with 1 KiB blocks as a control |
 | stale_wb_race | writeback does not write through a mapping cached before collapse/insert range, punch hole or truncate |
 | writeback_fragmented_cost | fsync time of a dirty file, contiguous versus 4000 extents (measurement, not pass/fail; not run by default) |
