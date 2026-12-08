@@ -28,10 +28,11 @@
 # section and test pairs; the dmesg check runs in every part.
 # shardable
 . "$HARNESS/guest_lib.sh"
-# CI branch btrfs-fstests-v3-ci only: the three tests of the btrfs fstests
-# v3, on btrfs with the default 16K nodes and with 64K nodes, and on XFS
-FSTESTS_TESTS=${FSTESTS_TESTS:-btrfs/366 generic/819 btrfs/368}
-SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k,btrfs_n64k,xfs_4k}" | tr , ' ')
+# CI branch btrfs-dio-v5-ci only: the btrfs quick group (fstests_btrfs_quick.list)
+# on btrfs_4k and on btrfs_zstd (mounted compress=zstd, so direct writes meet
+# compressed extents), and btrfs/366 with generic/819 on 64K nodes
+FSTESTS_TESTS=${FSTESTS_TESTS:-$(tr '\n' ' ' < "$HARNESS/fstests_btrfs_quick.list")}
+SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k,btrfs_zstd,btrfs_n64k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}
 TTIMEOUT=${FSTESTS_TEST_TIMEOUT:-900}
 if ! [ -x "${FSTESTS:-}/check" ]; then
@@ -64,7 +65,9 @@ for sec in $SECTIONS; do
 	btrfs_*) fs=btrfs ;;
 	*) fail "unknown section $sec"; continue ;;
 	esac
-	for t in ${FSTESTS_TESTS:-$(tests_for $fs | sort -u)}; do
+	tests=${FSTESTS_TESTS:-$(tests_for "$fs" | sort -u)}
+	[ "$sec" = btrfs_n64k ] && tests="btrfs/366 generic/819"
+	for t in $tests; do
 		i=$((i + 1))
 		[ -z "${SHARD:-}" ] ||
 			[ $(((i - 1) % ${SHARD#*/})) = $((${SHARD%/*} - 1)) ] || continue
@@ -150,6 +153,7 @@ for sec in $SECTIONS; do
 	# and generic/818 does not run with discard
 	btrfs_4k) fs=btrfs; mkfs="-s 4096"; mnt="-o nodiscard" ;;
 	btrfs_n64k) fs=btrfs; mkfs="-s 4096 -n 65536"; mnt="-o nodiscard" ;;
+	btrfs_zstd) fs=btrfs; mkfs="-s 4096"; mnt="-o nodiscard,compress=zstd" ;;
 	esac
 	cat > /mnt/xfstests/local.config <<EOF
 [$sec]

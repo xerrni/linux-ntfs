@@ -24,7 +24,7 @@
 . "$HARNESS/guest_lib.sh"
 mountpoint -q /mnt || mount -t tmpfs -o size=1200m tmpfs /mnt
 IMG=/mnt/btrfs-rewrite.img
-RUNS=${RUNS:-1}
+RUNS=${RUNS:-3}
 FUNCS="btrfs_get_extent btrfs_new_extent_direct btrfs_reserve_extent"
 T=/sys/kernel/tracing
 mountpoint -q $T || mount -t tracefs nodev $T 2>/dev/null

@@ -1,4 +1,4 @@
-From 5d03fc2d09a3c223992cdaf19c84491f8a749679 Mon Sep 17 00:00:00 2001
+From 826e9af76c2b7a841c670d655858f31f7803721a Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 2 Dec 2026 09:52:09 +0100
 Subject: [PATCH] btrfs: do not split COW direct writes at old extent
@@ -27,8 +27,8 @@ the single-extent limit for reads, NOCOW writes, and writes without a
 data space reservation (NOWAIT or no space left).
 
 Rewriting a 256 MiB file fragmented into 65536 extents with 1 MiB
-direct writes allocates 256 data extents instead of 65536 (257 file
-extent items afterwards instead of 65851).
+direct writes allocates 256 data extents instead of 65536, and leaves
+256 file extent items instead of 65536.
 
 Fixes: f85781fb505e ("btrfs: switch to iomap for direct IO")
 Cc: stable@vger.kernel.org # 7.3+
