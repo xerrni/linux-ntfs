@@ -29,7 +29,7 @@ on:
           repository (e.g. patches/v8-zero-for-a-killed-writer.diff)
         default: ""
       tests:
-        description: Reproducers to run, separated by spaces (e.g. killed_write_mmap short_write_size); empty runs all
+        description: Reproducers to run, separated by spaces or commas (e.g. killed_write_mmap short_write_size); empty runs all
         default: ""
       distro:
         description: Distribution the tests run on
@@ -126,7 +126,10 @@ jobs:
           export NTFSCK="$RUNNER_TEMP/ntfsprogs-plus-root/sbin/ntfsck"
           export NTFSINFO="$RUNNER_TEMP/ntfsprogs-plus-root/bin/ntfsinfo"
           scripts=()
-          for t in $TESTS; do scripts+=("${t%.sh}.sh"); done
+          for t in ${TESTS//,/ }; do
+            [ -f "tests/${t%.sh}.sh" ] || { echo "::error::no test named $t"; exit 1; }
+            scripts+=("${t%.sh}.sh")
+          done
           rc=0
           tests/run_reproducers.sh "$RUNNER_TEMP/build" repro-out "${scripts[@]}" |
             tee "results-${{ matrix.shard }}.txt" || rc=$?
