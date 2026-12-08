@@ -27,6 +27,10 @@ killed_short_write_wb fail
 killed_write_mmap pass
 mkwrite_past_init fail
 mmap_eof_extend pass
+# mmap_store_after_extend: the 512 B cluster cases where a write grows
+# the file lose the store; "ntfs: write-protect the end-of-file page when
+# a write extends the file" fixes them.
+mmap_store_after_extend fail
 # readahead_past_runlist: the read mapping past the end of the runlist; fixed
 # in ntfs-next by "ntfs: map a read past the end of the runlist as a hole".
 readahead_past_runlist pass

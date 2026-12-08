@@ -131,6 +131,7 @@ its usage with `--help`.
 | stale_write_mapping | a buffered write whose delalloc mapping was allocated and its page reclaimed while its copy was blocked keeps a byte stored meanwhile through a shared mapping |
 | init_extend_stale | a buffered write that raises initialized_size over a delalloc cluster with one dirty block does not let a page fault read the cluster's old data while its copy is blocked and writeback allocated the cluster |
 | mmap_eof_extend | not run by default: bytes stored through a shared mapping past the end of file, in its page, read back as zeroes after a write past the page, a write inside the page or a truncate grows the file, right away and after a remount; ext4 with 1 KiB blocks as a control |
+| mmap_store_after_extend | a store through a shared mapping into the page that held the end of file, made after a write or a truncate grew the file, must reach the disk; old sizes 1, 1000 and 2048 bytes, checked right away and after a remount; ext4 with 1 KiB blocks as a control. Fails on ntfs-next at 512 B clusters when a write grows the file |
 | stale_wb_race | writeback does not write through a mapping cached before collapse/insert range, punch hole or truncate |
 | writeback_fragmented_cost | fsync time of a dirty file, contiguous versus 4000 extents (measurement, not pass/fail; not run by default) |
 | ntfs_compressed_* | compressed files and directories: fragmented free space, directory operations, stage-by-stage cross-checks with ntfs-3g and ntfs3, reservations and error paths |
