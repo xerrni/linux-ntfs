@@ -1,4 +1,4 @@
-From a8b16c2c31a4f068216ecb4b1d6947154a420cb8 Mon Sep 17 00:00:00 2001
+From 4dc40379730dd8c11caa0794c977e1070aabda12 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Tue, 8 Dec 2026 20:34:14 +0100
 Subject: [PATCH] btrfs: let COW direct writes start on a compressed extent
@@ -19,10 +19,10 @@ a compressed extent.
  1 file changed, 6 insertions(+), 2 deletions(-)
 
 diff --git a/fs/btrfs/direct-io.c b/fs/btrfs/direct-io.c
-index 8b977d5a8ad..9cd493ecbe8 100644
+index fa5b84cac78..14fefb08a55 100644
 --- a/fs/btrfs/direct-io.c
 +++ b/fs/btrfs/direct-io.c
-@@ -545,13 +545,17 @@ static int btrfs_dio_iomap_begin(struct inode *inode, loff_t start,
+@@ -553,13 +553,17 @@ static int btrfs_dio_iomap_begin(struct inode *inode, loff_t start,
  	 *
  	 * For COMPRESSED we _have_ to read the entire extent in so we can
  	 * decompress it, so there will be buffering required no matter what we
