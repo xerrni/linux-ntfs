@@ -33,6 +33,7 @@ fstests_batch 80
 fsx_parallel 71
 mkwrite_past_init 40
 mmap_store_after_extend 30
+dio_nowait_hole 20
 readahead_past_runlist 180
 writeback_alloc_time 600
 short_copy_wb_drop 120
