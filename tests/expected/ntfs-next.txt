@@ -43,6 +43,6 @@ sparse_cu_rw pass
 stale_wb_race fail
 stale_write_mapping fail
 # truncate_shrink_failure: the shrink frees the clusters and writes the
-# smaller allocated size before the data size; fixed by "ntfs: write the new
-# sizes before freeing clusters in a shrink".
+# smaller allocated size before the data size; fixed by "ntfs: write new
+# sizes before freeing clusters when shrinking".
 truncate_shrink_failure fail
