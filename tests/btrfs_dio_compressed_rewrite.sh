@@ -15,8 +15,9 @@
 # PASS when no extent of the file is compressed after the rewrite (filefrag
 # flag "encoded"), the data reads back right after a cache drop, and btrfs
 # check finds nothing; FAIL lines name the counts. A second case runs the
-# same rewrite starting on a compressed extent and only prints what
-# happens: that write falls back to buffered IO before and after the patch.
+# same rewrite starting on a compressed extent, with the same checks. It
+# needs "btrfs: let COW direct writes start on a compressed extent" as
+# well: without it that write falls back to buffered IO.
 # shellcheck disable=SC1091 # guest_lib.sh is in $HARNESS, set at run time
 . "$HARNESS/guest_lib.sh"
 mountpoint -q /mnt || mount -t tmpfs -o size=1200m tmpfs /mnt
@@ -66,7 +67,6 @@ run_case() {	# run_case NAME FIRST: FIRST=dio or buf, how chunk 0 is written
 	else
 		fail "$tag btrfs check (log btrfs-check-$tag.log)"
 	fi
-	[ "$first" = buf ] && return	# informational case
 	if [ "${before#* }" -lt 8 ]; then
 		fail "$tag setup left only ${before#* } compressed extents"
 	elif [ "${after#* }" -ne 0 ]; then
