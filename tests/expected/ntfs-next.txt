@@ -31,6 +31,9 @@ mmap_eof_extend pass
 # the file lose the store; "ntfs: write-protect the end-of-file page when
 # a write extends the file" fixes them.
 mmap_store_after_extend fail
+# dio_nowait_hole: ntfs-next fills holes with direct I/O and passes; delalloc
+# v7 16/17 failed it, the v8 fixup passes.
+dio_nowait_hole pass
 # readahead_past_runlist: the read mapping past the end of the runlist; fixed
 # in ntfs-next by "ntfs: map a read past the end of the runlist as a hole".
 readahead_past_runlist pass

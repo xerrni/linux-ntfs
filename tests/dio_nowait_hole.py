@@ -12,7 +12,11 @@ first part was on the disk. io_uring then retries the whole write from a
 worker, which writes the first part a second time.
 
 Usage, in the test VM as root (see dio_nowait_hole.sh):
-  dio_nowait_hole.py DIR TAG
+  dio_nowait_hole.py DIR TAG [--info]
+
+With --info a failure prints an INFO line and does not count: ext4 maps a
+NOWAIT direct write extent by extent too and fails the same way (seen on
+7.3-era kernels), so it is a reference, not a control.
 
 The case writes 192 KiB of 'A' to a new file, fsyncs it, punches a hole in
 64 KiB to 128 KiB with FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, drops
@@ -67,7 +71,8 @@ def read_back(path):
 
 
 def main():
-    if len(sys.argv) != 3:
+    info = sys.argv[3:] == ["--info"]
+    if len(sys.argv) != 3 and not info:
         print(__doc__.strip(), file=sys.stderr)
         return 2
     path = os.path.join(sys.argv[1], "dio-nowait-hole")
@@ -110,9 +115,9 @@ def main():
         print(f"PASS {tag}: {how}")
         return 0
     bad = next(i for i in range(SIZE) if got[i] != want[i])
-    print(f"FAIL {tag}: {how}, byte {bad} is {got[bad:bad + 1]!r}, "
-          f"expected {want[bad:bad + 1]!r}")
-    return 1
+    print(f"{'INFO' if info else 'FAIL'} {tag}: {how}, byte {bad} is "
+          f"{got[bad:bad + 1]!r}, expected {want[bad:bad + 1]!r}")
+    return 0 if info else 1
 
 
 if __name__ == "__main__":
