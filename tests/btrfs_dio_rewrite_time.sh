@@ -17,6 +17,10 @@
 #              until ENOSPC, and every other block of it is punched out:
 #              the free space is in 4 KiB holes. The rewrite is 1 MiB
 #              direct writes of the first 128 MiB of the file.
+#   frag-free-1w  as frag-free, but the 128 MiB are rewritten with one
+#              direct write, so each short allocation starts a new mapping
+#              inside the same write (once, plus the profiled run; the
+#              rewrite is stopped after 600 s).
 # Times: wall clock and system CPU of the xfs_io process (getrusage).
 # Run it on the fast kernel flavour: the debug kernel's sanitizers dominate
 # the times.
@@ -99,7 +103,7 @@ extent_items() {
 }
 
 run_case() {	# run_case CASE RUN|prof
-	local case=$1 run=$2 tag="$1 run$2" size=$((256 << 20)) len out items calls="" fill wall sys
+	local case=$1 run=$2 tag="$1 run$2" size=$((256 << 20)) len out items calls="" fill wall sys bs
 	mark "$tag"
 	rm -f $IMG; truncate -s 1G $IMG
 	if ! mkfs.btrfs -q -f $IMG >/dev/null || ! mount -o loop $IMG "$M"; then
@@ -111,7 +115,7 @@ run_case() {	# run_case CASE RUN|prof
 	fi
 	echo "$tag: $(extent_items "$M/f") extent items (leaf/node) before the rewrite"
 	len=$size
-	if [ "$case" = frag-free ]; then
+	if [ "$case" != frag-file ]; then
 		btrfs filesystem sync "$M"
 		if ! fill=$(pywrite fill "$M/g"); then
 			fail "$tag fill"; umount "$M"; return
@@ -134,7 +138,9 @@ EOF
 	btrfs filesystem sync "$M"
 	sync; echo 3 > /proc/sys/vm/drop_caches
 	[ "$run" = prof ] && profile on
-	if ! out=$(timed xfs_io -d -c "pwrite -q -b 1m 0 $len" "$M/f"); then
+	bs=1m
+	[ "$case" = frag-free-1w ] && bs=$len
+	if ! out=$(timed timeout 600 xfs_io -d -c "pwrite -q -b $bs 0 $len" "$M/f"); then
 		fail "$tag rewrite"
 	fi
 	if [ "$run" = prof ]; then
@@ -148,8 +154,10 @@ EOF
 	umount "$M"
 }
 
-for case in frag-file frag-free; do
-	for run in $(seq 1 "$RUNS"); do
+for case in frag-file frag-free frag-free-1w; do
+	runs=$RUNS
+	[ "$case" = frag-free-1w ] && runs=1
+	for run in $(seq 1 "$runs"); do
 		run_case $case "$run"
 	done
 	run_case $case prof
