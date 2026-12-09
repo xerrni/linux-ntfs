@@ -9,11 +9,16 @@ writeback. If two writers to different files can both see the same free
 clusters before either one counts them as reserved, the writes succeed but
 writeback later runs out of space and loses the data.
 
+Allocations that do not go through delayed allocation must not take
+clusters that a buffered write has reserved either.
+
 Each round keeps a few dozen clusters free (a filler file takes the rest),
-then starts WRITERS processes at once. Each one writes its own sparse file
-one cluster at a time from the start until ENOSPC. The round fails if the
-writers together wrote more clusters than were free before they started,
-or if fsync() of a file then fails. Prints PASS or FAIL with the round.
+then starts WRITERS processes at once. Each one fills its own sparse file
+one cluster at a time from the start until ENOSPC. The even ones use
+buffered writes, the odd ones fallocate(), which allocates right away.
+The round fails if the writers together got more clusters than were free
+before they started, or if fsync() of a file then fails. Prints PASS or
+FAIL with the round.
 """
 import errno
 import os
@@ -52,14 +57,17 @@ def fill(fd, nclu):
     os.fsync(fd)
 
 
-def writer(path, go_r, res_w):
+def writer(path, falloc, go_r, res_w):
     fd = os.open(path, os.O_WRONLY)
     os.read(go_r, 1)
     buf = b"\x55" * cs
     n = 0
     while n * cs < span:
         try:
-            os.pwrite(fd, buf, n * cs)
+            if falloc:
+                os.posix_fallocate(fd, n * cs, cs)
+            else:
+                os.pwrite(fd, buf, n * cs)
         except OSError as e:
             if e.errno != errno.ENOSPC:
                 os.write(res_w, f"err {e.errno}\n".encode())
@@ -100,12 +108,12 @@ while time.monotonic() < deadline:
     go_r, go_w = os.pipe()
     res_r, res_w = os.pipe()
     pids = []
-    for p in paths:
+    for i, p in enumerate(paths):
         pid = os.fork()
         if pid == 0:
             os.close(go_w)
             os.close(res_r)
-            writer(p, go_r, res_w)
+            writer(p, i % 2, go_r, res_w)
         pids.append(pid)
     os.close(go_r)
     os.close(res_w)
@@ -133,7 +141,7 @@ while time.monotonic() < deadline:
         except OSError as e:
             bad.append(f"{os.path.basename(p)}: {os.strerror(e.errno)}")
     if written > free or bad:
-        print(f"FAIL: round {rounds}: {free} clusters free, writers wrote "
+        print(f"FAIL: round {rounds}: {free} clusters free, writers got "
               f"{written}; fsync errors: {', '.join(bad) or 'none'}")
         sys.exit(1)
 
