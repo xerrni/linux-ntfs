@@ -31,6 +31,10 @@ mmap_eof_extend pass
 # the file lose the store; "ntfs: write-protect the end-of-file page when
 # a write extends the file" fixes them.
 mmap_store_after_extend fail
+# delalloc_reserve_race: two buffered writes can reserve the same free
+# clusters, so writeback later fails with ENOSPC; "ntfs: reserve delalloc
+# clusters in one atomic step" fixes it.
+delalloc_reserve_race fail
 # readahead_past_runlist: the read mapping past the end of the runlist; fixed
 # in ntfs-next by "ntfs: map a read past the end of the runlist as a hole".
 readahead_past_runlist pass
