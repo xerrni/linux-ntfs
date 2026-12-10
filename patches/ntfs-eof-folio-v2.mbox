@@ -1,26 +1,29 @@
-From 432ce38e9377599a2358cf96c0bcfdeb1241498a Mon Sep 17 00:00:00 2001
+From 5d851eb8a0cdf972f0146905b79bec0b51ac91f1 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Tue, 8 Dec 2026 20:21:00 +0100
 Subject: [PATCH 1/2] ntfs: zero the old end-of-file folio before a write
  extends the file
 
 ntfs_file_write_iter() raises i_size through ntfs_expand_for_write() and
-then the initialized size through ntfs_extend_initialized_size(), and
-only the second step holds the invalidate lock that ->page_mkwrite()
-waits for. A store through a shared mapping into the folio that holds
-the old end of file can run between the two steps. When the store goes
-through a writable PTE, ntfs_extend_initialized_size() then zeroes it.
-When it faults, ->page_mkwrite() moves the initialized size to the new
-end of file, ntfs_extend_initialized_size() has nothing left to zero,
-and bytes stored past the old end of file before the write become file
-data. A resident file needs no race. Once a write extends it, read(2)
-returns the bytes stored past the old end of file through a mapping.
+then the initialized size through ntfs_extend_initialized_size(). Only
+the second step holds the invalidate lock that ->page_mkwrite() waits
+for. A store through a shared mapping into the folio that holds the old
+end of file can run between the two steps. When the store goes through
+a writable PTE after the new size is visible,
+ntfs_extend_initialized_size() zeroes it and the store is lost. When
+it faults, ->page_mkwrite() moves the initialized size to the end
+of that folio or to the new end of file, ntfs_extend_initialized_size()
+skips that range, and bytes stored past the old end of file before
+the write become file data. A resident file needs no race. Once a write
+that starts past the old end of file extends it, read(2) returns
+the bytes stored in the gap through a mapping.
 
 Hold the invalidate lock across both size updates. Before the size goes
 up, write-protect the old end-of-file folio in every shared mapping and
-zero it from the old end of file up to the new size, so that a later
-store faults and waits until both sizes are set. Drop the lock before
-the copy, whose source may be a mapping of the same file.
+zero it from the old end of file up to the new size or the end
+of the folio, whichever comes first, so that a later store faults and
+waits until both sizes are set. Drop the lock before the copy, whose
+source may be a mapping of the same file.
 
 Fixes: b041ca562526 ("ntfs: update iomap and address space operations")
 Cc: stable@vger.kernel.org
@@ -148,29 +151,31 @@ index 8c1929bebe4..f8bb9037684 100644
 2.56.1
 
 
-From 8f306bd9338475c75baac1800f952539af8f4860 Mon Sep 17 00:00:00 2001
+From 30ce5fa39bf795980af89764ad9e850f1f818479 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Thu, 10 Dec 2026 11:19:05 +0100
-Subject: [PATCH 2/2] ntfs: zero the old end-of-file folio before truncate or
- fallocate extends
+Subject: [PATCH 2/2] ntfs: zero the old EOF folio in truncate, fallocate and
+ stream writes
 
 ntfs_setattr_size() and ntfs_fallocate() raise i_size before they
 write-protect the old end-of-file folio in ntfs_pagecache_extend().
 A store through a shared mapping that already has a writable PTE can
 land once the new size is visible and still be zeroed afterwards,
-by pagecache_isize_extended() in ntfs_pagecache_extend(),
+by pagecache_isize_extended() in ntfs_pagecache_extend()
 or by the truncate_pagecache() that ntfs_fallocate() runs after the size
-change. A test maps a 1000-byte file, stores past its end, extends
-the file and stores again once the new size is visible. The second store
-is lost in 97% of rounds when truncate up goes past the 512-byte block
-of the old end of file, and in 98% to 99% of rounds for fallocate.
-The stream write ioctl raises the size of a named stream, which can
-be mapped too, and does not write-protect the folio at all.
+change. A test maps a 1000-byte file, stores past its end to get
+a writable PTE, extends the file and stores again once the new size
+is visible. The second store is lost in 97% of rounds when a truncate
+extends the file past the 512-byte block that holds the old end of file,
+and in 98% to 99% of rounds for fallocate. The stream write ioctl raises
+the size of a named stream, which can be mapped too, and then zeroes
+the gap up to the write without write-protecting the old end-of-file
+folio first. The same test loses about 99% of the stores there.
 
-Call ntfs_pagecache_zero_eof() in all three before the size goes up,
-in place of ntfs_pagecache_extend(). They hold the invalidate lock until
-the size is set, so a store after the write-protect waits
-in ->page_mkwrite() and lands after the zeroing.
+Call ntfs_pagecache_zero_eof() in all three before the size goes up and
+remove ntfs_pagecache_extend(). All three hold the invalidate lock
+across the size change and any zeroing after it, so a store after
+the write-protect waits in ->page_mkwrite() and lands after the zeroing.
 
 Fixes: 9c87959601e8 ("ntfs: update file operations")
 Fixes: 48996054b706 ("ntfs: add named stream ioctls support")
