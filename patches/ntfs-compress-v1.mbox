@@ -1,8 +1,7 @@
-From 0ad466f15c14ec0f83eb9867798c84a8f86a30b9 Mon Sep 17 00:00:00 2001
+From ee1705125046d05cda3f453ad93eb5baaf662b22 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 13:11:58 +0100
-Subject: [PATCH 1/5] ntfs: write a compression block only to the clusters
- allocated for it
+Subject: [PATCH 1/5] ntfs: allocate and write a compression block run by run
 
 ntfs_write_cb() allocates the clusters for a compression block with
 a contiguous request and then writes the whole block in one bio starting
@@ -10,9 +9,9 @@ at the first allocated cluster. A contiguous request returns a single
 run, but that run can be shorter than requested: ntfs_cluster_alloc()
 stops at the first cluster in use. On a volume whose free space is split
 into holes smaller than the block, the bio runs past the allocated
-clusters and overwrites whatever follows them, data of other files,
-directory index blocks and MFT records included. Only the short run
-is mapped into the file, so the block itself reads back cut off.
+clusters and overwrites whatever follows them, including data of other
+files, directory index blocks and MFT records. Only the short run
+is mapped into the file, so reading the block back fails too.
 
 With 512-byte clusters a compression block needs up to 16 clusters,
 so writing a few hundred kilobytes to a compressed file on such a volume
@@ -34,6 +33,7 @@ on the volume.
 
 Fixes: 495e90fa3348 ("ntfs: update attrib operations")
 Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
  fs/ntfs/compress.c | 104 +++++++++++++++++++++++++++++++++++----------
  1 file changed, 82 insertions(+), 22 deletions(-)
@@ -188,7 +188,7 @@ index 688d13239a8..15c5bb66240 100644
 2.56.1
 
 
-From e1865be343317ced059dd305ff444d06e3a9dcfa Mon Sep 17 00:00:00 2001
+From 6785d5e2a43d6e87224b49ebee7fc4c2ceaade9c Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 13:12:40 +0100
 Subject: [PATCH 2/5] ntfs: allow index root resizes in compressed directories
@@ -222,6 +222,7 @@ in the directory are created uncompressed for now.
 
 Fixes: 495e90fa3348 ("ntfs: update attrib operations")
 Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
  fs/ntfs/attrib.c | 10 ++++++++--
  1 file changed, 8 insertions(+), 2 deletions(-)
@@ -258,41 +259,44 @@ index 550e2a3db38..a31299d14a5 100644
 2.56.1
 
 
-From 99962fe49b0644c4d6c666cdde578b26cba1668f Mon Sep 17 00:00:00 2001
+From 5a6af1f4328812484718f3d9f8819c46dd18d833 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 13:15:55 +0100
 Subject: [PATCH 3/5] ntfs: read pages past the initialized size of a
  compressed file as zeroes
 
-A write that extends a compressed file raises i_size first and then
-reads the rest of the last compression block through
-read_mapping_folio(). If the old end of the file lies inside that block,
-the pages after it are now inside i_size,
+A write that extends a compressed file raises i_size before
+the initialized size and then reads the rest of the last compression
+block through read_mapping_folio(). If the old end of the file lies
+inside that block, the pages after it are now inside i_size,
 so ntfs_read_compressed_block() looks for them in the compressed data.
-Because the block ends where the old data ended, the decompressor stops
-there and never fills the requested page:
+When the compressed data ends where the old data ended, the decompressor
+stops there and never fills the requested page:
 
   ntfs_read_compressed_block(): Still have pages left! Terminating
   them with extreme prejudice.  Inode 0x43, page index 0x5.
 
-The read returns -EIO and the write fails. Appending to a compressed
-file that ntfs-3g wrote, whose size is a multiple of the page size but
-not of the compression block size, fails this way every time.
+The read returns -EIO and the write fails. It fails this way every time
+when appending to a compressed file written by ntfs-3g, if the size
+of the file is a multiple of the page size but not of the compression
+block size. This driver compresses whole blocks, so the compressed data
+of a block it wrote does not end early.
 
-Nothing past the initialized size is stored on disk. Limit the pages
-that are read from the compression block to the smaller of i_size and
-the initialized size, zero a requested page that lies wholly past that
-limit, and treat a compression block that starts at or after
-it as sparse, as one past i_size already is.
+Data past the initialized size reads as zeroes and need not be on disk.
+Limit the pages that are read from the compression block to the smaller
+of i_size and the initialized size, zero a requested page that lies
+wholly past that limit, and treat a compression block that starts
+at or after it as sparse, as one past i_size already is.
 
 Fixes: 495e90fa3348 ("ntfs: update attrib operations")
 Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
  fs/ntfs/compress.c | 26 ++++++++++++++++----------
  1 file changed, 16 insertions(+), 10 deletions(-)
 
 diff --git a/fs/ntfs/compress.c b/fs/ntfs/compress.c
-index 15c5bb66240..cbfadce2542 100644
+index 15c5bb66240..485c202565a 100644
 --- a/fs/ntfs/compress.c
 +++ b/fs/ntfs/compress.c
 @@ -475,7 +475,7 @@ int ntfs_read_compressed_block(struct folio *folio)
@@ -313,14 +317,14 @@ index 15c5bb66240..cbfadce2542 100644
 -	/* Is the page fully outside i_size? (truncate in progress) */
 -	if (xpage >= max_page) {
 +	/*
-+	 * Nothing past the initialized size is stored on disk.  A write that
-+	 * extends the file reads the rest of its last compression block after
-+	 * raising i_size, so such pages must read as zeroes rather than be
-+	 * looked for in the compressed data.
++	 * Data past the initialized size reads as zeroes and need not be on
++	 * disk.  A write that extends the file reads the rest of its last
++	 * compression block after raising i_size, so such pages must read as
++	 * zeroes rather than be looked for in the compressed data.
 +	 */
 +	data_size = min_t(s64, i_size, initialized_size);
 +	data_pages = (data_size + PAGE_SIZE - 1) >> PAGE_SHIFT;
-+	/* Is the page fully outside the data? (truncate in progress) */
++	/* Is the page fully outside the data? */
 +	if (index >= data_pages) {
  		kfree(pages);
  		kfree(completed_pages);
@@ -354,7 +358,7 @@ index 15c5bb66240..cbfadce2542 100644
 2.56.1
 
 
-From 5d91eca29bce55863972bb0c2102548bb3627b58 Mon Sep 17 00:00:00 2001
+From 3ad91f7a5c08d671ab0d545041b35320d4305e79 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 15:58:46 +0100
 Subject: [PATCH 4/5] ntfs: do not consume delalloc reservations for compressed
@@ -370,7 +374,11 @@ data of other files, and then subtracts what it allocated from
 vol->dirty_clusters, dropping those files' reservations. Writeback
 of their data later fails with -ENOSPC and the data is lost.
 
-Reproducer: on a 64 MiB volume, a buffered write without sync takes all but 16 free clusters. Then 512 KiB of incompressible data is written into a compressed file. The write succeeds, and after sync and a remount 448 KiB of the buffered data is lost with 4 KiB clusters (504 KiB with 512-byte clusters).
+Reproducer: on a 64 MiB volume, a buffered write without sync takes all
+but 16 free clusters. Then 512 KiB of incompressible data is written
+into a compressed file. The write succeeds, and after sync and a remount
+448 KiB of the buffered data is lost with 4 KiB clusters (504 KiB with
+512-byte clusters).
 
 Pass false for is_dealloc, as other allocations without a reservation
 do. The compressed write now fails with -ENOSPC when too few free
@@ -378,12 +386,13 @@ clusters are left outside the reservations.
 
 Fixes: 495e90fa3348 ("ntfs: update attrib operations")
 Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
  fs/ntfs/compress.c | 6 +++++-
  1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/fs/ntfs/compress.c b/fs/ntfs/compress.c
-index cbfadce2542..5f821b3397d 100644
+index 485c202565a..e8000b4f2c4 100644
 --- a/fs/ntfs/compress.c
 +++ b/fs/ntfs/compress.c
 @@ -1366,9 +1366,13 @@ static struct runlist_element *ntfs_cb_cluster_alloc(struct ntfs_volume *vol,
@@ -405,7 +414,7 @@ index cbfadce2542..5f821b3397d 100644
 2.56.1
 
 
-From bd4b167d53cfd08db9182f27fdfe267fe5b7a6be Mon Sep 17 00:00:00 2001
+From 5932c0f89fe85de438ee2bbd5aa4ad6465d3cf2e Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 15:59:40 +0100
 Subject: [PATCH 5/5] ntfs: keep the old compression block until the new one is
@@ -443,12 +452,13 @@ the volume with errors and leave the new clusters allocated.
 
 Fixes: 495e90fa3348 ("ntfs: update attrib operations")
 Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
  fs/ntfs/compress.c | 122 +++++++++++++++++++++++++++++++++++++--------
  1 file changed, 100 insertions(+), 22 deletions(-)
 
 diff --git a/fs/ntfs/compress.c b/fs/ntfs/compress.c
-index 5f821b3397d..e4429e219d9 100644
+index e8000b4f2c4..0effaf9e984 100644
 --- a/fs/ntfs/compress.c
 +++ b/fs/ntfs/compress.c
 @@ -1396,6 +1396,102 @@ static struct runlist_element *ntfs_cb_cluster_alloc(struct ntfs_volume *vol,
