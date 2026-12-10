@@ -1,35 +1,36 @@
-From 74f13d5727fbbab7c315091fe499924355587085 Mon Sep 17 00:00:00 2001
+From 0ad466f15c14ec0f83eb9867798c84a8f86a30b9 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 13:11:58 +0100
-Subject: [PATCH 1/5] ntfs: write a compression block to every run allocated
- for it
+Subject: [PATCH 1/5] ntfs: write a compression block only to the clusters
+ allocated for it
 
-ntfs_write_cb() allocates the clusters for a compression block with a
-contiguous request and then writes the whole block in one bio starting
+ntfs_write_cb() allocates the clusters for a compression block with
+a contiguous request and then writes the whole block in one bio starting
 at the first allocated cluster. A contiguous request returns a single
 run, but that run can be shorter than requested: ntfs_cluster_alloc()
 stops at the first cluster in use. On a volume whose free space is split
 into holes smaller than the block, the bio runs past the allocated
-clusters and overwrites whatever follows them, data of other files and
-directory index blocks included, and the clusters the block was not
-written to are mapped into the file instead.
+clusters and overwrites whatever follows them, data of other files,
+directory index blocks and MFT records included. Only the short run
+is mapped into the file, so the block itself reads back cut off.
 
-With 512-byte clusters a compression block takes up to 15 clusters, so a
-few hundred kilobytes written to a compressed file on such a volume are
-enough. ntfsck then reports corrupted index blocks, and other compressed
-files fail to read with -EIO in ntfs-3g and -EOVERFLOW in this driver.
+With 512-byte clusters a compression block needs up to 16 clusters,
+so writing a few hundred kilobytes to a compressed file on such a volume
+is enough to corrupt other files. ntfsck then reports corrupted index
+blocks, and other compressed files fail to read with -EIO in ntfs-3g and
+-EOVERFLOW in this driver.
 
 Keep asking for the rest of the clusters until the block is covered, and
 write the block run by run, each part to the clusters that were
-allocated for it. A single non-contiguous request is not an option: on a
-fragmented volume ntfs_cluster_alloc() takes only one run from each
+allocated for it. A single non-contiguous request is not an option:
+on a fragmented volume ntfs_cluster_alloc() takes only one run from each
 bitmap page per pass and fails with -ENOSPC long before the free space
 runs out.
 
 Reproduced in QEMU on a 32 MiB volume with 512-byte clusters whose free
 space consists of 2-cluster holes: writing 256 KiB of text to an empty
-file marked compressed changed the contents of other files on the
-volume.
+file marked compressed changed the contents of other files
+on the volume.
 
 Fixes: 495e90fa3348 ("ntfs: update attrib operations")
 Cc: stable@vger.kernel.org
@@ -187,37 +188,37 @@ index 688d13239a8..15c5bb66240 100644
 2.56.1
 
 
-From a3f6e804d7e5d67c926193d41d14dcd4f0a798c4 Mon Sep 17 00:00:00 2001
+From e1865be343317ced059dd305ff444d06e3a9dcfa Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 13:12:40 +0100
 Subject: [PATCH 2/5] ntfs: allow index root resizes in compressed directories
 
-A directory marked compressed has ATTR_IS_COMPRESSED set on its
-$INDEX_ROOT, which on NTFS only means that new files in the directory
-should be compressed. ntfs_read_locked_inode() turns it into
-NInoCompressed() on the directory inode, whose attribute is that
+A directory marked compressed has ATTR_IS_COMPRESSED set
+on its $INDEX_ROOT, which on NTFS only means that new files
+in the directory should be compressed. ntfs_read_locked_inode() turns
+it into NInoCompressed() on the directory inode, whose attribute is that
 $INDEX_ROOT, and ntfs_attr_truncate_i_locked() refuses to resize any
 attribute of a compressed inode. Adding or removing an index entry
 resizes the index root, so creating a file in such a directory fails
-with -EOPNOTSUPP and logs
+with -EOPNOTSUPP and logs:
 
   ntfs: Failed to truncate compressed attribute
   ntfs: (device loop0): ntfs_ir_truncate(): Failed to truncate INDEX_ROOT
 
-while Windows, ntfs-3g and ntfs3 allow it.
+Windows, ntfs-3g and ntfs3 allow it.
 
-Refuse the resize only for a compressed $DATA attribute. Once the index
-root can be resized, ntfs_resident_attr_resize() would also store the
-new size in ni->itype.compressed.size for the compressed directory
-inode. For a directory itype holds the index geometry instead, so that
-store overwrote the index block size, and the next lookup in the
-directory failed:
+Refuse the resize only for a compressed $DATA attribute. With only that
+change, ntfs_resident_attr_resize() stores the new size
+in attr_ni->itype.compressed.size for the compressed directory inode.
+For a directory itype holds the index geometry instead, so that store
+overwrites the index block size, and the next lookup
+in the directory fails:
 
   ntfs_index_block_inconsistent(): Corrupt index block : s64 (0) of
   inode 64 has a size (4096) differing from the index specified size (528)
 
-Update the compressed size only for $DATA as well. New files in the
-directory are created uncompressed for now.
+Update the compressed size only for $DATA as well. New files
+in the directory are created uncompressed for now.
 
 Fixes: 495e90fa3348 ("ntfs: update attrib operations")
 Cc: stable@vger.kernel.org
@@ -257,7 +258,7 @@ index 550e2a3db38..a31299d14a5 100644
 2.56.1
 
 
-From e35598ea24bb295a1af3e6cec18fe3f8ec7b8955 Mon Sep 17 00:00:00 2001
+From 99962fe49b0644c4d6c666cdde578b26cba1668f Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 13:15:55 +0100
 Subject: [PATCH 3/5] ntfs: read pages past the initialized size of a
@@ -266,30 +267,32 @@ Subject: [PATCH 3/5] ntfs: read pages past the initialized size of a
 A write that extends a compressed file raises i_size first and then
 reads the rest of the last compression block through
 read_mapping_folio(). If the old end of the file lies inside that block,
-the pages after it are now inside i_size, so
-ntfs_read_compressed_block() looks for them in the compressed data. The
-block ends where the old data ended, the decompressor stops there, and
-the requested page is never filled:
+the pages after it are now inside i_size,
+so ntfs_read_compressed_block() looks for them in the compressed data.
+Because the block ends where the old data ended, the decompressor stops
+there and never fills the requested page:
 
   ntfs_read_compressed_block(): Still have pages left! Terminating
   them with extreme prejudice.  Inode 0x43, page index 0x5.
 
-so the write fails with -EIO. Appending to a compressed file written by
-ntfs-3g whose size is a multiple of the page size but not of the
-compression block size fails this way every time.
+The read returns -EIO and the write fails. Appending to a compressed
+file that ntfs-3g wrote, whose size is a multiple of the page size but
+not of the compression block size, fails this way every time.
 
 Nothing past the initialized size is stored on disk. Limit the pages
-that are read from the compression block to the initialized size and
-zero a requested page that lies wholly past it.
+that are read from the compression block to the smaller of i_size and
+the initialized size, zero a requested page that lies wholly past that
+limit, and treat a compression block that starts at or after
+it as sparse, as one past i_size already is.
 
 Fixes: 495e90fa3348 ("ntfs: update attrib operations")
 Cc: stable@vger.kernel.org
 ---
- fs/ntfs/compress.c | 19 ++++++++++++-------
- 1 file changed, 12 insertions(+), 7 deletions(-)
+ fs/ntfs/compress.c | 26 ++++++++++++++++----------
+ 1 file changed, 16 insertions(+), 10 deletions(-)
 
 diff --git a/fs/ntfs/compress.c b/fs/ntfs/compress.c
-index 15c5bb66240..941b14118c3 100644
+index 15c5bb66240..cbfadce2542 100644
 --- a/fs/ntfs/compress.c
 +++ b/fs/ntfs/compress.c
 @@ -475,7 +475,7 @@ int ntfs_read_compressed_block(struct folio *folio)
@@ -297,7 +300,7 @@ index 15c5bb66240..941b14118c3 100644
  	struct page *page = &folio->page;
  	loff_t i_size;
 -	s64 initialized_size;
-+	s64 initialized_size, data_pages;
++	s64 initialized_size, data_size, data_pages;
  	struct address_space *mapping = folio->mapping;
  	struct ntfs_inode *ni = NTFS_I(mapping->host);
  	struct ntfs_volume *vol = ni->vol;
@@ -315,8 +318,8 @@ index 15c5bb66240..941b14118c3 100644
 +	 * raising i_size, so such pages must read as zeroes rather than be
 +	 * looked for in the compressed data.
 +	 */
-+	data_pages = (min_t(s64, i_size, initialized_size) + PAGE_SIZE - 1) >>
-+			PAGE_SHIFT;
++	data_size = min_t(s64, i_size, initialized_size);
++	data_pages = (data_size + PAGE_SIZE - 1) >> PAGE_SHIFT;
 +	/* Is the page fully outside the data? (truncate in progress) */
 +	if (index >= data_pages) {
  		kfree(pages);
@@ -332,34 +335,46 @@ index 15c5bb66240..941b14118c3 100644
  
  	for (i = 0; i < max_page; i++, offset++) {
  		if (i != xpage)
+@@ -612,10 +617,11 @@ int ntfs_read_compressed_block(struct folio *folio)
+ 	vcn = start_vcn;
+ 	start_vcn += cb_clusters;
+ 	/*
+-	 * A cb starting at or after EOF may be unallocated, so treat it
+-	 * as sparse rather than failing the runlist lookup below.
++	 * A cb starting at or after EOF may be unallocated, and one starting
++	 * at or after the initialized size holds no data, so treat it as
++	 * sparse rather than failing the runlist lookup below.
+ 	 */
+-	if (ntfs_cluster_to_bytes(vol, vcn) >= i_size)
++	if (ntfs_cluster_to_bytes(vol, vcn) >= data_size)
+ 		goto sparse_cb;
+ 	for (; vcn < start_vcn; vcn++) {
+ 		bool is_retry = false;
 -- 
 2.56.1
 
 
-From 71700d1a500b1b674acca2b8bcc63fb6298b8c50 Mon Sep 17 00:00:00 2001
+From 5d91eca29bce55863972bb0c2102548bb3627b58 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 15:58:46 +0100
 Subject: [PATCH 4/5] ntfs: do not consume delalloc reservations for compressed
  writes
 
-ntfs_cb_cluster_alloc() passes is_dealloc to ntfs_cluster_alloc() as if
-the compressed write were writeback converting a delalloc run.  Writes
-to a compressed file never reserve delayed allocation, they go to disk
-right away in ntfs_write_cb().  So the allocation skips the check of the
-free clusters against vol->dirty_clusters, may take clusters that are
-promised to the dirty data of other files, and then subtracts what it
-allocated from vol->dirty_clusters, dropping those files' reservations.
-Writeback of their data later fails with ENOSPC and the data is lost.
+ntfs_cb_cluster_alloc() passes true for is_dealloc
+to ntfs_cluster_alloc() as if the compressed write were writeback
+converting a delalloc run. Writes to a compressed file never reserve
+delayed allocation. They go to disk right away in ntfs_write_cb().
+So the allocation skips the check of the free clusters against
+vol->dirty_clusters, may take clusters that are promised to the dirty
+data of other files, and then subtracts what it allocated from
+vol->dirty_clusters, dropping those files' reservations. Writeback
+of their data later fails with -ENOSPC and the data is lost.
 
-Reproducer: on a 64 MiB volume, a buffered write without sync takes all
-but 16 free clusters, then 512 KiB of incompressible data is written
-into a compressed file.  The write succeeds, and after sync and a
-remount 448 KiB of the buffered data are lost (504 KiB with 512 byte
-clusters).
+Reproducer: on a 64 MiB volume, a buffered write without sync takes all but 16 free clusters. Then 512 KiB of incompressible data is written into a compressed file. The write succeeds, and after sync and a remount 448 KiB of the buffered data is lost with 4 KiB clusters (504 KiB with 512-byte clusters).
 
-Allocate for compressed writes like for any other allocation that has
-no reservation: the compressed write now fails with ENOSPC when the
-free clusters are all reserved for delayed data.
+Pass false for is_dealloc, as other allocations without a reservation
+do. The compressed write now fails with -ENOSPC when too few free
+clusters are left outside the reservations.
 
 Fixes: 495e90fa3348 ("ntfs: update attrib operations")
 Cc: stable@vger.kernel.org
@@ -368,10 +383,10 @@ Cc: stable@vger.kernel.org
  1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/fs/ntfs/compress.c b/fs/ntfs/compress.c
-index 941b14118c3..49c01a410d5 100644
+index cbfadce2542..5f821b3397d 100644
 --- a/fs/ntfs/compress.c
 +++ b/fs/ntfs/compress.c
-@@ -1365,9 +1365,13 @@ static struct runlist_element *ntfs_cb_cluster_alloc(struct ntfs_volume *vol,
+@@ -1366,9 +1366,13 @@ static struct runlist_element *ntfs_cb_cluster_alloc(struct ntfs_volume *vol,
  	if (!rlc)
  		return ERR_PTR(-ENOMEM);
  
@@ -390,40 +405,41 @@ index 941b14118c3..49c01a410d5 100644
 2.56.1
 
 
-From 37ac1363b70913f902351ca61f893f77a311a9fb Mon Sep 17 00:00:00 2001
+From bd4b167d53cfd08db9182f27fdfe267fe5b7a6be Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 15:59:40 +0100
 Subject: [PATCH 5/5] ntfs: keep the old compression block until the new one is
  in place
 
-Since commit eb67671cd814 ("ntfs: write compressed data before replacing
-old clusters") ntfs_write_cb() writes a compression block to new
-clusters first, but it then calls ntfs_non_resident_attr_punch_hole(),
-which frees the clusters of the old block and writes the mapping pairs
-with a hole there, and only afterwards merges the new runs into the
-runlist and writes the mapping pairs again.  When the merge fails
-(-ENOMEM), the new clusters are freed as well and the compression block
-reads back as zeroes: the write fails and the data that was there
-before is lost.  When the second mapping pairs update fails, the
-mapping pairs on disk keep the hole, so the block is lost once the
-inode is read again.  Between the two steps the runlist lock is
-dropped, so a concurrent read can also see the hole.
+Commit eb67671cd814 ("ntfs: write compressed data before replacing old
+clusters") moved the write of a compression block to new clusters ahead
+of the replacement of the old ones, but ntfs_write_cb() still calls
+ntfs_non_resident_attr_punch_hole(), which frees the clusters of the old
+block and writes the mapping pairs with a hole there, and only
+afterwards merges the new runs into the runlist and writes the mapping
+pairs again. When the merge fails (-ENOMEM), the new clusters are freed
+as well and the compression block reads back as zeroes: the write fails
+and the data that was there before is lost. When the second mapping
+pairs update fails, the mapping pairs on disk keep the hole,
+so the block is lost once the inode is read again. Between punching
+the hole and merging the new runs the runlist lock is not held,
+so a concurrent read can also see the hole.
 
-Reproducer (fault injection): overwrite 64 KiB of a compressed file
-with /proc/thread-self/fail-nth set to 1, 2, 3, ... and read it back
-after dropping the page cache.  With 4 KiB clusters one of the 30 fault
-sites leaves the compression block reading as zeroes; with 512 byte
-clusters (8 KiB blocks) 8 of 69 do, one per block, and ntfsck then
-reports an inconsistent bitmap.
+Reproducer (fault injection): overwrite 64 KiB of a compressed file with
+/proc/thread-self/fail-nth set to 1, 2, 3, ... and read it back after
+dropping the page cache. With 4 KiB clusters one of the 30 fault sites
+leaves the compression block reading as zeroes. With 512-byte clusters
+(8 KiB blocks) 8 of 69 do, one per block, and ntfsck then reports
+an inconsistent bitmap.
 
-Replace the runs under one hold of the runlist lock: punch the block in
-the in-memory runlist without freeing anything, merge the new runs,
+Replace the runs under one hold of the runlist lock: punch the block
+in the in-memory runlist without freeing anything, merge the new runs,
 write the mapping pairs, and free the clusters of the old block only
-when that succeeded.  On failure the saved runlist is put back, its
-mapping pairs too if writing the new ones failed, and the caller frees
-the new clusters; if even the old mapping pairs cannot be written back,
-the records may point to the new clusters, so they are left allocated
-(the volume is marked with errors).
+after that succeeds. On failure, restore the saved runlist, rewrite
+its mapping pairs if writing the new ones failed, and let the caller
+free the new clusters. If even the old mapping pairs cannot be written
+back, the MFT records may still point to the new clusters, so mark
+the volume with errors and leave the new clusters allocated.
 
 Fixes: 495e90fa3348 ("ntfs: update attrib operations")
 Cc: stable@vger.kernel.org
@@ -432,10 +448,10 @@ Cc: stable@vger.kernel.org
  1 file changed, 100 insertions(+), 22 deletions(-)
 
 diff --git a/fs/ntfs/compress.c b/fs/ntfs/compress.c
-index 49c01a410d5..d08a2ab1790 100644
+index 5f821b3397d..e4429e219d9 100644
 --- a/fs/ntfs/compress.c
 +++ b/fs/ntfs/compress.c
-@@ -1395,6 +1395,102 @@ static struct runlist_element *ntfs_cb_cluster_alloc(struct ntfs_volume *vol,
+@@ -1396,6 +1396,102 @@ static struct runlist_element *ntfs_cb_cluster_alloc(struct ntfs_volume *vol,
  	return rlc;
  }
  
@@ -538,7 +554,7 @@ index 49c01a410d5..d08a2ab1790 100644
  static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
  		int pages_per_cb, unsigned int page_offset,
  		struct compress_context *ctx, struct ntfs_compress_workspace *ws)
-@@ -1405,7 +1501,7 @@ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
+@@ -1406,7 +1502,7 @@ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
  	u32 rounded, bio_size;
  	int sz;
  	unsigned int bsz;
@@ -547,7 +563,7 @@ index 49c01a410d5..d08a2ab1790 100644
  	/* a single compressed zero */
  	static char onezero[] = {0x01, 0xb0, 0x00, 0x00};
  	/* a couple of compressed zeroes */
-@@ -1417,7 +1513,6 @@ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
+@@ -1418,7 +1514,6 @@ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
  	u32 done;
  	int err;
  	u32 cb_clusters = ni->itype.compressed.block_clusters;
@@ -555,7 +571,7 @@ index 49c01a410d5..d08a2ab1790 100644
  	struct bio *bio = NULL;
  	loff_t cb_pos, new_length;
  	s64 new_vcn;
-@@ -1530,27 +1625,10 @@ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
+@@ -1531,27 +1626,10 @@ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
  	}
  
  	/* Do not discard the old compression block until the new one is safe. */
