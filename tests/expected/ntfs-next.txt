@@ -60,3 +60,7 @@ init_extend_stale fail
 # smaller allocated size before the data size; fixed by "ntfs: write new
 # sizes before freeing clusters when shrinking".
 truncate_shrink_failure fail
+# eof_folio_race: a store through a writable mapping, made once a write,
+# truncate up, fallocate() or the stream ioctl grew the file, is lost; the
+# two "ntfs: zero the old end-of-file folio before ..." patches fix it.
+eof_folio_race fail
