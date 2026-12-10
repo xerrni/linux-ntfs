@@ -26,10 +26,13 @@ killed_short_write pass
 killed_short_write_wb fail
 killed_write_mmap pass
 mkwrite_past_init fail
-mmap_eof_extend pass
+# mmap_eof_extend: the in-record cases (a resident file) return the bytes
+# stored past the end of file once a write extends it; "ntfs: zero the old
+# end-of-file folio before a write extends the file" fixes them.
+mmap_eof_extend fail
 # mmap_store_after_extend: the 512 B cluster cases where a write grows
-# the file lose the store; "ntfs: write-protect the end-of-file page when
-# a write extends the file" fixes them.
+# the file lose the store; "ntfs: zero the old end-of-file folio before a
+# write extends the file" fixes them.
 mmap_store_after_extend fail
 # delalloc_reserve_race: two buffered writes can reserve the same free
 # clusters, so writeback later fails with ENOSPC; "ntfs: reserve delalloc

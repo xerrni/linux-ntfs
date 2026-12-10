@@ -20,11 +20,13 @@ Usage, in the test VM as root (see mmap_eof_extend.sh):
       the page cache
   mmap_eof_extend.py DIR TAG check  after a remount: check the files on disk
 
-Each case writes OLD bytes (1000 or 2048) of 0x5a to a new file and fsyncs
-it, maps its first page shared, stores 'X' over [OLD, 4096) through the
-mapping, unmaps it or keeps it mapped, then grows the file one of three
+Each case writes OLD bytes (100, 1000 or 2048) of 0x5a to a new file and
+fsyncs it, maps its first page shared, stores 'X' over [OLD, 4096) through
+the mapping, unmaps it or keeps it mapped, then grows the file one of five
 ways: a 16-byte pwrite at 64 KiB (past-page), a 16-byte pwrite at 3072 in
-the same page (in-page), or ftruncate to 64 KiB + 16 (truncate).  It reads
+the same page (in-page), a 16-byte pwrite at 200 (in-record, only for the
+100-byte file, whose data stays resident in its mft record), ftruncate to
+64 KiB + 16 (truncate), or fallocate() to that size (falloc).  It reads
 the file with read(2), then fsyncs it.  The file must hold the OLD bytes,
 the 16 written bytes and zeroes everywhere else.  One PASS or FAIL line per
 case; a FAIL names the bytes read in [OLD, 4096).  Exit status 1 on any
@@ -42,11 +44,13 @@ PAGE = 4096
 OLD_FILL = 0x5A
 STALE = ord("X")
 NEW = b"\xc3" * 16
-OLD_SIZES = (1000, 2048)
+OLD_SIZES = (100, 1000, 2048)
 GROW = {	# name: (how, offset or new size)
     "past-page": ("pwrite", 64 << 10),
     "in-page": ("pwrite", 3072),
+    "in-record": ("pwrite", 200),
     "truncate": ("truncate", (64 << 10) + 16),
+    "falloc": ("falloc", (64 << 10) + 16),
 }
 
 libc = ctypes.CDLL(None, use_errno=True)
@@ -61,13 +65,16 @@ def cases():
     for old in OLD_SIZES:
         for unmap in (True, False):
             for grow in GROW:
+                how, arg = GROW[grow]
+                if how == "pwrite" and arg < old:
+                    continue
                 name = f"old{old}-{'unmapped' if unmap else 'mapped'}-{grow}"
                 yield name, old, unmap, grow
 
 
 def expected(old, grow):
     how, arg = GROW[grow]
-    size = arg if how == "truncate" else arg + len(NEW)
+    size = arg if how in ("truncate", "falloc") else arg + len(NEW)
     want = bytearray(size)
     want[:old] = bytes([OLD_FILL]) * old
     if how == "pwrite":
@@ -100,6 +107,8 @@ def run_case(path, old, unmap, grow):
         if how == "pwrite":
             if os.pwrite(fd, NEW, arg) != len(NEW):
                 raise OSError("short pwrite")
+        elif how == "falloc":
+            os.posix_fallocate(fd, 0, arg)
         else:
             os.ftruncate(fd, arg)
         data = os.pread(fd, 1 << 20, 0)

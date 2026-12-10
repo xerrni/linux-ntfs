@@ -6,8 +6,8 @@ made after a write grew the file past it, must reach the disk.
 
 A shared mapping of the page that holds the end of file becomes writable at
 its first store, through ->page_mkwrite(). When the file then grows, the
-kernel must write-protect that page again (pagecache_isize_extended(), and
-for ntfs ntfs_pagecache_extend()), so that the next store past the old end
+kernel must write-protect that page again (pagecache_isize_extended(), or
+an ntfs helper of its own), so that the next store past the old end
 goes through ->page_mkwrite() and the file system can allocate or reserve
 the clusters there. ntfs raised i_size for an extending write in
 ntfs_expand_for_write() without doing this, so a later store past the old

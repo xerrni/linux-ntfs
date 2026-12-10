@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Guest script (run with run_guest_script.sh): bytes stored through a shared
 # mapping past the end of file, in the page that holds it, must read back
-# as zeroes once a write past the page, a write inside the page or a
-# truncate grows the file over them (see mmap_eof_extend.py). For each of
+# as zeroes once a write past the page, a write inside the page, a write
+# inside the mft record of a resident file, a truncate or fallocate() grows
+# the file over them (see mmap_eof_extend.py). For each of
 # $CLUSTERS: a fresh 64 MiB volume, the cases checked with read(2) right
 # away, a remount, the same check on disk, ntfsck -n. Then ext4 with 1 KiB
 # blocks as a control, and a dmesg check at the end.
