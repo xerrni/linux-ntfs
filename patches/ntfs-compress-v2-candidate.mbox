@@ -1,0 +1,627 @@
+From f6a365c7d53ac0daeeb62c83bc036d66d9454a75 Mon Sep 17 00:00:00 2001
+From: Baolin Liu <liubaolin@kylinos.cn>
+Date: Thu, 3 Dec 2026 12:03:46 +0800
+Subject: [PATCH 1/5] ntfs: respect space reservations when writing compressed
+ data
+
+Compressed writes allocate clusters synchronously without reserving
+delayed-allocation space. Passing is_dealloc=true nevertheless bypasses
+the reservation check and releases dirty_clusters for space the writer
+never reserved. This can consume space promised to buffered writes.
+
+Use a normal data allocation for compressed writes. This preserves
+outstanding reservations and will also respect the metadata reserve
+added next, without changing compression-unit placement or the
+contiguous-allocation requirement.
+
+Fixes: 495e90fa3348 ("ntfs: update attrib operations")
+Signed-off-by: Baolin Liu <liubaolin@kylinos.cn>
+---
+ fs/ntfs/compress.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/fs/ntfs/compress.c b/fs/ntfs/compress.c
+index 688d13239a8..8c146f45639 100644
+--- a/fs/ntfs/compress.c
++++ b/fs/ntfs/compress.c
+@@ -1431,8 +1431,9 @@ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
+ 
+ 	new_length = ntfs_bytes_to_cluster(vol, round_up(bio_size, vol->cluster_size));
+ 
++	/* Compressed writes allocate synchronously, without delalloc reservations. */
+ 	rlc = ntfs_cluster_alloc(vol, new_vcn, new_length, -1, DATA_ZONE,
+-			false, true, true);
++				 false, true, false);
+ 	if (IS_ERR(rlc)) {
+ 		err = PTR_ERR(rlc);
+ 		goto out;
+-- 
+2.56.1
+
+
+From b763f5c88374cfeff24b06a3b35f0e6df76e6849 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 14 Nov 2026 13:11:58 +0100
+Subject: [PATCH 2/5] ntfs: allocate and write a compression block run by run
+
+ntfs_write_cb() allocates the clusters for a compression block with
+a contiguous request and then writes the whole block in one bio starting
+at the first allocated cluster. A contiguous request returns a single
+run, but that run can be shorter than requested: ntfs_cluster_alloc()
+stops at the first cluster in use. On a volume whose free space is split
+into holes smaller than the block, the bio runs past the allocated
+clusters and overwrites whatever follows them, including data of other
+files, directory index blocks and MFT records. Only the short run
+is mapped into the file, so reading the block back fails too.
+
+With 512-byte clusters a compression block needs up to 16 clusters,
+so writing a few hundred kilobytes to a compressed file on such a volume
+is enough to corrupt other files. ntfsck then reports corrupted index
+blocks, and other compressed files fail to read with -EIO in ntfs-3g and
+-EOVERFLOW in this driver.
+
+Keep asking for the rest of the clusters until the block is covered, and
+write the block run by run, each part to the clusters that were
+allocated for it. A single non-contiguous request is not an option:
+on a fragmented volume ntfs_cluster_alloc() takes only one run from each
+bitmap page per pass and fails with -ENOSPC long before the free space
+runs out.
+
+Reproduced in QEMU on a 32 MiB volume with 512-byte clusters whose free
+space consists of 2-cluster holes: writing 256 KiB of text to an empty
+file marked compressed changed the contents of other files
+on the volume.
+
+Fixes: 495e90fa3348 ("ntfs: update attrib operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/ntfs/compress.c | 106 +++++++++++++++++++++++++++++++++++----------
+ 1 file changed, 83 insertions(+), 23 deletions(-)
+
+diff --git a/fs/ntfs/compress.c b/fs/ntfs/compress.c
+index 8c146f45639..f1e5510bb86 100644
+--- a/fs/ntfs/compress.c
++++ b/fs/ntfs/compress.c
+@@ -1339,6 +1339,54 @@ static void ntfs_copy_cb(struct page **pages, int pages_per_cb,
+ 	}
+ }
+ 
++/*
++ * ntfs_cb_cluster_alloc - allocate the clusters for a compression block
++ * @vol:	ntfs volume
++ * @vcn:	first vcn of the compression block
++ * @count:	number of clusters needed
++ *
++ * A contiguous request returns a single run, which can be shorter than asked
++ * for when the free space is fragmented.  Ask again for the rest until @count
++ * clusters are allocated, and return them as one runlist.
++ */
++static struct runlist_element *ntfs_cb_cluster_alloc(struct ntfs_volume *vol,
++						     s64 vcn, s64 count)
++{
++	struct runlist_element *rlc, *rl;
++	s64 got = 0;
++	int n = 0;
++
++	rlc = kvzalloc_objs(*rlc, count + 1, GFP_NOFS);
++	if (!rlc)
++		return ERR_PTR(-ENOMEM);
++
++	/* Compressed writes allocate synchronously, without delalloc reservations. */
++	while (got < count) {
++		rl = ntfs_cluster_alloc(vol, vcn + got, count - got, -1,
++					DATA_ZONE, false, true, false);
++		if (IS_ERR(rl)) {
++			if (n && ntfs_cluster_free_from_rl(vol, rlc))
++				ntfs_error(vol->sb, "Failed to free hot clusters.");
++			kvfree(rlc);
++			return rl;
++		}
++		if (n && rlc[n - 1].lcn + rlc[n - 1].length == rl->lcn) {
++			rlc[n - 1].length += rl->length;
++		} else {
++			rlc[n].vcn = vcn + got;
++			rlc[n].lcn = rl->lcn;
++			rlc[n].length = rl->length;
++			n++;
++		}
++		got += rl->length;
++		kvfree(rl);
++		rlc[n].vcn = vcn + got;
++		rlc[n].lcn = LCN_RL_NOT_MAPPED;
++		rlc[n].length = 0;
++	}
++	return rlc;
++}
++
+ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
+ 		int pages_per_cb, unsigned int page_offset,
+ 		struct compress_context *ctx, struct ntfs_compress_workspace *ws)
+@@ -1346,7 +1394,7 @@ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
+ 	struct ntfs_volume *vol = ni->vol;
+ 	char *outbuf = ws->outbuf, *pbuf;
+ 	u32 compsz, p, insz = ni->itype.compressed.block_size;
+-	s32 rounded, bio_size;
++	u32 rounded, bio_size;
+ 	int sz;
+ 	unsigned int bsz;
+ 	bool fail = false, allzeroes;
+@@ -1356,9 +1404,10 @@ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
+ 	static char twozeroes[] = {0x02, 0xb0, 0x00, 0x00, 0x00};
+ 	/* more compressed zeroes, to be followed by some count */
+ 	static char morezeroes[] = {0x03, 0xb0, 0x02, 0x00};
+-	s64 bio_lcn, bio_pos;
++	s64 bio_pos;
+ 	struct runlist_element *rlc, *rl;
+-	int i, err;
++	u32 done;
++	int err;
+ 	u32 cb_clusters = ni->itype.compressed.block_clusters;
+ 	size_t new_rl_count;
+ 	struct bio *bio = NULL;
+@@ -1431,35 +1480,46 @@ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
+ 
+ 	new_length = ntfs_bytes_to_cluster(vol, round_up(bio_size, vol->cluster_size));
+ 
+-	/* Compressed writes allocate synchronously, without delalloc reservations. */
+-	rlc = ntfs_cluster_alloc(vol, new_vcn, new_length, -1, DATA_ZONE,
+-				 false, true, false);
++	rlc = ntfs_cb_cluster_alloc(vol, new_vcn, new_length);
+ 	if (IS_ERR(rlc)) {
+ 		err = PTR_ERR(rlc);
+ 		goto out;
+ 	}
+ 
+-	bio_lcn = rlc->lcn;
+-	bio_pos = ntfs_cluster_to_bytes(vol, bio_lcn);
+-	bio = bio_alloc(vol->sb->s_bdev, DIV_ROUND_UP(bio_size, PAGE_SIZE),
+-			REQ_OP_WRITE, GFP_NOIO);
+-	bio->bi_iter.bi_sector = ntfs_bytes_to_bio_sector(bio_pos);
+-
+-	for (i = 0; bio_size; i++) {
+-		unsigned int len = min_t(unsigned int, bio_size, PAGE_SIZE);
++	done = 0;
++	for (rl = rlc; rl->length && done < bio_size; rl++) {
++		u32 run_size = min_t(s64, bio_size - done,
++				     ntfs_cluster_to_bytes(vol, rl->length));
++
++		bio_pos = ntfs_cluster_to_bytes(vol, rl->lcn);
++		bio = bio_alloc(vol->sb->s_bdev,
++				DIV_ROUND_UP(run_size, PAGE_SIZE) + 1,
++				REQ_OP_WRITE, GFP_NOIO);
++		bio->bi_iter.bi_sector = ntfs_bytes_to_bio_sector(bio_pos);
++
++		while (run_size) {
++			unsigned int off = offset_in_page(done);
++			unsigned int len = min_t(u32, run_size, PAGE_SIZE - off);
++
++			if (bio_add_page(bio, ws->pages[done >> PAGE_SHIFT],
++					 len, off) != len) {
++				err = -EIO;
++				bio_put(bio);
++				goto free_rlc;
++			}
++			done += len;
++			run_size -= len;
++		}
+ 
+-		if (bio_add_page(bio, ws->pages[i], len, 0) != len) {
+-			err = -EIO;
+-			bio_put(bio);
++		err = submit_bio_wait(bio);
++		bio_put(bio);
++		if (err)
+ 			goto free_rlc;
+-		}
+-		bio_size -= len;
+ 	}
+-
+-	err = submit_bio_wait(bio);
+-	bio_put(bio);
+-	if (err)
++	if (done != bio_size) {
++		err = -EIO;
+ 		goto free_rlc;
++	}
+ 
+ 	/* Do not discard the old compression block until the new one is safe. */
+ 	err = ntfs_non_resident_attr_punch_hole(ni, new_vcn, cb_clusters);
+-- 
+2.56.1
+
+
+From ed33b55349ecc7a1ac9db74d43729159e8466732 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 14 Nov 2026 13:12:40 +0100
+Subject: [PATCH 3/5] ntfs: allow index root resizes in compressed directories
+
+A directory marked compressed has ATTR_IS_COMPRESSED set
+on its $INDEX_ROOT, which on NTFS only means that new files
+in the directory should be compressed. ntfs_read_locked_inode() turns
+it into NInoCompressed() on the directory inode, whose attribute is that
+$INDEX_ROOT, and ntfs_attr_truncate_i_locked() refuses to resize any
+attribute of a compressed inode. Adding or removing an index entry
+resizes the index root, so creating a file in such a directory fails
+with -EOPNOTSUPP and logs:
+
+  ntfs: Failed to truncate compressed attribute
+  ntfs: (device loop0): ntfs_ir_truncate(): Failed to truncate INDEX_ROOT
+
+Windows, ntfs-3g and ntfs3 allow it.
+
+Refuse the resize only for a compressed $DATA attribute. With only that
+change, ntfs_resident_attr_resize() stores the new size
+in attr_ni->itype.compressed.size for the compressed directory inode.
+For a directory itype holds the index geometry instead, so that store
+overwrites the index block size, and the next lookup
+in the directory fails:
+
+  ntfs_index_block_inconsistent(): Corrupt index block : s64 (0) of
+  inode 64 has a size (4096) differing from the index specified size (528)
+
+Update the compressed size only for $DATA as well. New files
+in the directory are created uncompressed for now.
+
+Fixes: 495e90fa3348 ("ntfs: update attrib operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/ntfs/attrib.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/fs/ntfs/attrib.c b/fs/ntfs/attrib.c
+index 550e2a3db38..a31299d14a5 100644
+--- a/fs/ntfs/attrib.c
++++ b/fs/ntfs/attrib.c
+@@ -5049,7 +5049,9 @@ static int ntfs_resident_attr_resize(struct ntfs_inode *attr_ni, const s64 newsi
+ 			/* Update attribute size everywhere. */
+ 			attr_ni->data_size = attr_ni->initialized_size = newsize;
+ 			attr_ni->allocated_size = (newsize + 7) & ~7;
+-			if (NInoCompressed(attr_ni) || NInoSparse(attr_ni))
++			/* itype holds the index geometry of a directory. */
++			if (attr_ni->type == AT_DATA &&
++			    (NInoCompressed(attr_ni) || NInoSparse(attr_ni)))
+ 				attr_ni->itype.compressed.size = attr_ni->allocated_size;
+ 			if (attr_ni->type == AT_DATA && attr_ni->name == AT_UNNAMED)
+ 				NInoSetFileNameDirty(attr_ni);
+@@ -5422,7 +5424,11 @@ int ntfs_attr_truncate_i_locked(struct ntfs_inode *ni, const s64 newsize,
+ 		return -EACCES;
+ 	}
+ 
+-	if (NInoCompressed(ni)) {
++	/*
++	 * On a directory the compression flag of $INDEX_ROOT only marks new
++	 * files for compression; the index itself is not compressed.
++	 */
++	if (NInoCompressed(ni) && ni->type == AT_DATA) {
+ 		pr_err("Failed to truncate compressed attribute\n");
+ 		return -EOPNOTSUPP;
+ 	}
+-- 
+2.56.1
+
+
+From 3807a41758988fb045cd807c2636a88122598581 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 14 Nov 2026 13:15:55 +0100
+Subject: [PATCH 4/5] ntfs: read pages past the initialized size of a
+ compressed file as zeroes
+
+A write that extends a compressed file raises i_size before
+the initialized size and then reads the rest of the last compression
+block through read_mapping_folio(). If the old end of the file lies
+inside that block, the pages after it are now inside i_size,
+so ntfs_read_compressed_block() looks for them in the compressed data.
+When the compressed data ends where the old data ended, the decompressor
+stops there and never fills the requested page:
+
+  ntfs_read_compressed_block(): Still have pages left! Terminating
+  them with extreme prejudice.  Inode 0x43, page index 0x5.
+
+The read returns -EIO and the write fails. It fails this way every time
+when appending to a compressed file written by ntfs-3g, if the size
+of the file is a multiple of the page size but not of the compression
+block size. This driver compresses whole blocks, so the compressed data
+of a block it wrote does not end early.
+
+Data past the initialized size reads as zeroes and need not be on disk.
+Limit the pages that are read from the compression block to the smaller
+of i_size and the initialized size, zero a requested page that lies
+wholly past that limit, and treat a compression block that starts
+at or after it as sparse, as one past i_size already is.
+
+Fixes: 495e90fa3348 ("ntfs: update attrib operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/ntfs/compress.c | 49 +++++++++++++++++++++++++---------------------
+ 1 file changed, 27 insertions(+), 22 deletions(-)
+
+diff --git a/fs/ntfs/compress.c b/fs/ntfs/compress.c
+index f1e5510bb86..325d163f734 100644
+--- a/fs/ntfs/compress.c
++++ b/fs/ntfs/compress.c
+@@ -475,7 +475,7 @@ int ntfs_read_compressed_block(struct folio *folio)
+ {
+ 	struct page *page = &folio->page;
+ 	loff_t i_size;
+-	s64 initialized_size;
++	s64 initialized_size, data_size, data_pages;
+ 	struct address_space *mapping = folio->mapping;
+ 	struct ntfs_inode *ni = NTFS_I(mapping->host);
+ 	struct ntfs_volume *vol = ni->vol;
+@@ -526,6 +526,27 @@ int ntfs_read_compressed_block(struct folio *folio)
+ 		return -EIO;
+ 	}
+ 
++	read_lock_irqsave(&ni->size_lock, flags);
++	i_size = i_size_read(VFS_I(ni));
++	initialized_size = ni->initialized_size;
++	read_unlock_irqrestore(&ni->size_lock, flags);
++	/*
++	 * Data past the initialized size reads as zeroes and need not be on
++	 * disk.  A write that extends the file reads the rest of its last
++	 * compression block after raising i_size, so such pages must read as
++	 * zeroes rather than be looked for in the compressed data.
++	 */
++	data_size = min_t(s64, i_size, initialized_size);
++	data_pages = (data_size + PAGE_SIZE - 1) >> PAGE_SHIFT;
++	/* Is the page fully outside the data? */
++	if (index >= data_pages) {
++		zero_user_segments(page, 0, PAGE_SIZE, 0, 0);
++		ntfs_debug("Compressed read past the initialized data.");
++		SetPageUptodate(page);
++		unlock_page(page);
++		return 0;
++	}
++
+ 	pages = kmalloc_objs(struct page *, nr_pages, GFP_NOFS);
+ 	completed_pages = kmalloc_objs(int, nr_pages + 1, GFP_NOFS);
+ 
+@@ -548,24 +569,7 @@ int ntfs_read_compressed_block(struct folio *folio)
+ 	 * The remaining pages need to be allocated and inserted into the page
+ 	 * cache, alignment guarantees keep all the below much simpler. (-8
+ 	 */
+-	read_lock_irqsave(&ni->size_lock, flags);
+-	i_size = i_size_read(VFS_I(ni));
+-	initialized_size = ni->initialized_size;
+-	read_unlock_irqrestore(&ni->size_lock, flags);
+-	max_page = ((i_size + PAGE_SIZE - 1) >> PAGE_SHIFT) -
+-			offset;
+-	/* Is the page fully outside i_size? (truncate in progress) */
+-	if (xpage >= max_page) {
+-		kfree(pages);
+-		kfree(completed_pages);
+-		zero_user_segments(page, 0, PAGE_SIZE, 0, 0);
+-		ntfs_debug("Compressed read outside i_size - truncated?");
+-		SetPageUptodate(page);
+-		unlock_page(page);
+-		return 0;
+-	}
+-	if (nr_pages < max_page)
+-		max_page = nr_pages;
++	max_page = min_t(s64, data_pages - offset, nr_pages);
+ 
+ 	for (i = 0; i < max_page; i++, offset++) {
+ 		if (i != xpage)
+@@ -612,10 +616,11 @@ int ntfs_read_compressed_block(struct folio *folio)
+ 	vcn = start_vcn;
+ 	start_vcn += cb_clusters;
+ 	/*
+-	 * A cb starting at or after EOF may be unallocated, so treat it
+-	 * as sparse rather than failing the runlist lookup below.
++	 * A cb starting at or after EOF may be unallocated, and one starting
++	 * at or after the initialized size holds no data, so treat it as
++	 * sparse rather than failing the runlist lookup below.
+ 	 */
+-	if (ntfs_cluster_to_bytes(vol, vcn) >= i_size)
++	if (ntfs_cluster_to_bytes(vol, vcn) >= data_size)
+ 		goto sparse_cb;
+ 	for (; vcn < start_vcn; vcn++) {
+ 		bool is_retry = false;
+-- 
+2.56.1
+
+
+From 740c54f4d6750ecd435fe5c9ca652cc9828573d6 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sat, 14 Nov 2026 15:59:40 +0100
+Subject: [PATCH 5/5] ntfs: keep the old compression block until the new one is
+ in place
+
+Commit eb67671cd814 ("ntfs: write compressed data before replacing old
+clusters") moved the write of a compression block to new clusters ahead
+of the replacement of the old ones, but ntfs_write_cb() still calls
+ntfs_non_resident_attr_punch_hole(), which frees the clusters of the old
+block and writes the mapping pairs with a hole there, and only
+afterwards merges the new runs into the runlist and writes the mapping
+pairs again. When the merge fails (-ENOMEM), the new clusters are freed
+as well and the compression block reads back as zeroes: the write fails
+and the data that was there before is lost. When the second mapping
+pairs update fails, the mapping pairs on disk keep the hole,
+so the block is lost once the inode is read again. Between punching
+the hole and merging the new runs the runlist lock is not held,
+so a concurrent read can also see the hole.
+
+Reproducer (fault injection): overwrite 64 KiB of a compressed file with
+/proc/thread-self/fail-nth set to 1, 2, 3, ... and read it back after
+dropping the page cache. With 4 KiB clusters one of the 30 fault sites
+leaves the compression block reading as zeroes. With 512-byte clusters
+(8 KiB blocks) 8 of 69 do, one per block, and ntfsck then reports
+an inconsistent bitmap.
+
+Replace the runs under one hold of the runlist lock: punch the block
+in the in-memory runlist without freeing anything, merge the new runs,
+write the mapping pairs, and free the clusters of the old block only
+after that succeeds. On failure, restore the saved runlist, rewrite
+its mapping pairs if writing the new ones failed, and let the caller
+free the new clusters. If even the old mapping pairs cannot be written
+back, the MFT records may still point to the new clusters, so mark
+the volume with errors and leave the new clusters allocated.
+
+Fixes: 495e90fa3348 ("ntfs: update attrib operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/ntfs/compress.c | 122 +++++++++++++++++++++++++++++++++++++--------
+ 1 file changed, 100 insertions(+), 22 deletions(-)
+
+diff --git a/fs/ntfs/compress.c b/fs/ntfs/compress.c
+index 325d163f734..920ebe2381c 100644
+--- a/fs/ntfs/compress.c
++++ b/fs/ntfs/compress.c
+@@ -1392,6 +1392,102 @@ static struct runlist_element *ntfs_cb_cluster_alloc(struct ntfs_volume *vol,
+ 	return rlc;
+ }
+ 
++/*
++ * ntfs_cb_replace - put a newly written compression block in place
++ * @ni:		ntfs inode of the compressed attribute
++ * @vcn:	first vcn of the compression block
++ * @len:	number of clusters of the compression block
++ * @rlc:	runlist of the clusters holding the new block
++ * @keep_new:	set on error when the clusters of @rlc must stay allocated
++ *
++ * Replace the runs of the compression block at @vcn by @rlc in the runlist
++ * and in the mapping pairs, and only then free the clusters of the old block.
++ * On error the runlist and the mapping pairs describe the old block again,
++ * its clusters are untouched, and the clusters of @rlc are the caller's to
++ * free, unless *@keep_new is set: the old mapping pairs could not be written
++ * back, so the MFT records may still point to @rlc, and its clusters must
++ * stay allocated.  @rlc is neither modified nor freed.
++ */
++static int ntfs_cb_replace(struct ntfs_inode *ni, s64 vcn, s64 len,
++			   struct runlist_element *rlc, bool *keep_new)
++{
++	struct ntfs_volume *vol = ni->vol;
++	struct runlist_element *old_rl, *punch_rl = NULL, *rl;
++	size_t old_count, new_count;
++	bool mp_changed = false;
++	int err, cnt;
++
++	*keep_new = false;
++	down_write(&ni->runlist.lock);
++	err = ntfs_attr_map_whole_runlist(ni);
++	if (err)
++		goto unlock;
++	if (!ni->runlist.rl) {
++		err = -EIO;
++		goto unlock;
++	}
++
++	old_count = ni->runlist.count;
++	old_rl = kvmemdup(ni->runlist.rl, old_count * sizeof(*old_rl),
++			  GFP_NOFS);
++	if (!old_rl) {
++		err = -ENOMEM;
++		goto unlock;
++	}
++
++	for (cnt = 0; ni->runlist.rl[cnt].length; cnt++)
++		;
++	rl = ntfs_rl_punch_hole(ni->runlist.rl, cnt + 1, vcn, len, &punch_rl,
++				&new_count);
++	if (IS_ERR(rl)) {
++		err = PTR_ERR(rl);
++		kvfree(old_rl);
++		goto unlock;
++	}
++	ni->runlist.rl = rl;
++	ni->runlist.count = new_count;
++
++	rl = ntfs_runlists_merge_keep_src(&ni->runlist, rlc, 0, &new_count);
++	if (IS_ERR(rl)) {
++		ntfs_error(vol->sb, "Failed to merge runlists");
++		err = PTR_ERR(rl);
++		goto restore;
++	}
++	ni->runlist.rl = rl;
++	ni->runlist.count = new_count;
++
++	mp_changed = true;
++	err = ntfs_attr_update_mapping_pairs_locked(ni, 0, ni);
++	if (err)
++		goto restore;
++	up_write(&ni->runlist.lock);
++	kvfree(old_rl);
++
++	if (ntfs_cluster_free_from_rl(vol, punch_rl)) {
++		ntfs_error(vol->sb,
++			   "Failed to free the clusters of the old compression block");
++		NVolSetErrors(vol);
++	}
++	kvfree(punch_rl);
++	return 0;
++
++restore:
++	kvfree(ni->runlist.rl);
++	ni->runlist.rl = old_rl;
++	ni->runlist.count = old_count;
++	/* The mapping pairs may be half written: write the old ones again. */
++	if (mp_changed && ntfs_attr_update_mapping_pairs_locked(ni, 0, ni)) {
++		ntfs_error(vol->sb,
++			   "Failed to restore the mapping pairs of a compression block");
++		NVolSetErrors(vol);
++		*keep_new = true;
++	}
++	kvfree(punch_rl);
++unlock:
++	up_write(&ni->runlist.lock);
++	return err;
++}
++
+ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
+ 		int pages_per_cb, unsigned int page_offset,
+ 		struct compress_context *ctx, struct ntfs_compress_workspace *ws)
+@@ -1402,7 +1498,7 @@ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
+ 	u32 rounded, bio_size;
+ 	int sz;
+ 	unsigned int bsz;
+-	bool fail = false, allzeroes;
++	bool fail = false, allzeroes, keep_new;
+ 	/* a single compressed zero */
+ 	static char onezero[] = {0x01, 0xb0, 0x00, 0x00};
+ 	/* a couple of compressed zeroes */
+@@ -1414,7 +1510,6 @@ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
+ 	u32 done;
+ 	int err;
+ 	u32 cb_clusters = ni->itype.compressed.block_clusters;
+-	size_t new_rl_count;
+ 	struct bio *bio = NULL;
+ 	loff_t cb_pos, new_length;
+ 	s64 new_vcn;
+@@ -1527,27 +1622,10 @@ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
+ 	}
+ 
+ 	/* Do not discard the old compression block until the new one is safe. */
+-	err = ntfs_non_resident_attr_punch_hole(ni, new_vcn, cb_clusters);
+-	if (err)
++	err = ntfs_cb_replace(ni, new_vcn, cb_clusters, rlc, &keep_new);
++	if (err && !keep_new)
+ 		goto free_rlc;
+-
+-	down_write(&ni->runlist.lock);
+-	rl = ntfs_runlists_merge(&ni->runlist, rlc, 0, &new_rl_count);
+-	if (IS_ERR(rl)) {
+-		up_write(&ni->runlist.lock);
+-		ntfs_error(vol->sb, "Failed to merge runlists");
+-		err = PTR_ERR(rl);
+-		goto free_rlc;
+-	}
+-
+-	ni->runlist.count = new_rl_count;
+-	ni->runlist.rl = rl;
+-	rlc = NULL;
+-
+-	err = ntfs_attr_update_mapping_pairs_locked(ni, 0, ni);
+-	up_write(&ni->runlist.lock);
+-	if (err)
+-		err = -EIO;
++	kvfree(rlc);
+ 	goto out;
+ 
+ free_rlc:
+-- 
+2.56.1
+
