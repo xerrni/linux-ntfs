@@ -36,7 +36,7 @@ if [ $# = 0 ]; then
 		"$here"/{killed_short_write,killed_short_write_wb,killed_write_mmap,keep_size_short_write}.sh \
 		"$here"/{stale_write_mapping,init_extend_stale,aio_dio_partial,mkwrite_past_init,mmap_eof_extend}.sh \
 		"$here"/{mmap_store_after_extend,delalloc_reserve_race,eof_folio_race}.sh \
-		"$here"/{readahead_past_runlist,truncate_shrink_failure}.sh; do
+		"$here"/{readahead_past_runlist,truncate_shrink_failure,ntfs_punch_hole_errors}.sh; do
 		s=${p##*/}
 		[ -e "$p" ] || continue
 		case " ${slow[*]} " in *" $s "*) ;; *) others+=("$s");; esac

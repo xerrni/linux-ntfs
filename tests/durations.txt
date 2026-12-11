@@ -38,3 +38,4 @@ short_write_size 3
 killed_short_write 2
 killed_short_write_wb 2
 slab_cache_names 2
+ntfs_punch_hole_errors 721

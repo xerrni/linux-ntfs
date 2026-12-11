@@ -64,3 +64,4 @@ truncate_shrink_failure fail
 # truncate up, fallocate() or the stream ioctl grew the file, is lost; the
 # two "ntfs: zero the old end-of-file folio before ..." patches fix it.
 eof_folio_race fail
+ntfs_punch_hole_errors fail
