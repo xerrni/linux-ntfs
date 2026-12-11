@@ -59,19 +59,15 @@ def read():
         f.write("3")
     return open(p, "rb").read()
 
-def op():
-    fd = os.open(p, os.O_WRONLY)
+def op(fd):
+    if kind == "punch":
+        if libc.fallocate(fd, PUNCH, OFF, LEN):
+            return -ctypes.get_errno()
+        return 0
     try:
-        if kind == "punch":
-            if libc.fallocate(fd, PUNCH, OFF, LEN):
-                return -ctypes.get_errno()
-            return 0
-        try:
-            return os.pwrite(fd, bytes(LEN), OFF)
-        except OSError as e:
-            return -e.errno
-    finally:
-        os.close(fd)
+        return os.pwrite(fd, bytes(LEN), OFF)
+    except OSError as e:
+        return -e.errno
 
 NTH = os.open("/proc/thread-self/fail-nth", os.O_RDWR)
 bad = failed = 0
@@ -83,13 +79,16 @@ for n in range(1, 1000):
     remount()
     old = text(n, SIZE)
     new = old[:OFF] + bytes(LEN) + old[OFF + LEN:]
+    # open before arming fail-nth: only the operation may hit the fault
+    fd = os.open(p, os.O_WRONLY)
     os.pwrite(NTH, str(n).encode(), 0)
-    r = op()
+    r = op(fd)
     try:
         left = int(os.pread(NTH, 32, 0).strip() or 0)
     except OSError:
         left = 1
     os.pwrite(NTH, b"0", 0)
+    os.close(fd)
     want = new if r >= 0 else old
     if r < 0:
         failed += 1
