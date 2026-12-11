@@ -11,8 +11,10 @@
 # (at least 16 KiB) into the hole from a buffer whose readable part ends
 # 5096 bytes in, with /proc/thread-self/fail-nth set to 1, 2, 3, ... until
 # the write no longer reaches the injected failure.  An attempt failed the
-# zeroing when its injected failure has iomap_zero_range() under
-# ntfs_write_iomap_end() in its stack trace and ntfs logged "Failed to
+# zeroing when its injected failure has iomap_zero_range() under the
+# buffered write's ->iomap_end() in its stack trace (ntfs_write_iomap_end(),
+# or ntfs_buffered_write_iomap_end() since the series was rebased onto
+# ntfs-next with the mrec_lock fix) and ntfs logged "Failed to
 # zero"; its write must return 5096 and the next fsync() must fail.
 # With clusters larger than a page at least one attempt must hit it.  With
 # smaller ones the rest of the cluster lies in the folio the copy stopped
@@ -38,7 +40,7 @@ for cs in $CLUSTERS; do
 	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
 	mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount"; continue; }
 	if python3 - "$M"/f "$cs" <<'PY'; then echo "PASS: $tag"; else fail "$tag"; fi
-import ctypes, errno, mmap, os, sys, time
+import ctypes, errno, mmap, os, re, sys, time
 path, cs = sys.argv[1], int(sys.argv[2])
 size = 16 * cs
 off = 4 * cs
@@ -111,7 +113,8 @@ for n in range(1, 2000):
     i = log.find("FAULT_INJECTION: forcing a failure")
     trace = log[i:] if i >= 0 else ""
     # only the zeroing calls iomap_zero_range() under ->iomap_end()
-    if "ntfs_write_iomap_end" not in trace or "iomap_zero_range" not in trace:
+    if not re.search(r"ntfs_(buffered_)?write_iomap_end", trace) or \
+            "iomap_zero_range" not in trace:
         continue
     if "Failed to zero [" not in log:	# iomap got over the failure
         print(f"fail-nth {n}: the zeroing recovered from the failure")
@@ -131,7 +134,7 @@ print(f"{n - 1} fault sites in the write, {hits} of them in the zeroing")
 os.close(fd)
 need = cs > mmap.PAGESIZE
 if need and not hits:
-    print("FAIL: no injected failure reached iomap_zero_range() under ntfs_write_iomap_end()")
+    print("FAIL: no injected failure reached iomap_zero_range() under the write's ->iomap_end()")
 sys.exit(1 if bad or (need and not hits) else 0)
 PY
 	umount "$M"
