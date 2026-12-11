@@ -12,10 +12,13 @@
 # 5096 bytes in, with /proc/thread-self/fail-nth set to 1, 2, 3, ... until
 # the write no longer reaches the injected failure.  An attempt failed the
 # zeroing when its injected failure has iomap_zero_range() under the
-# buffered write's ->iomap_end() in its stack trace (ntfs_write_iomap_end(),
-# or ntfs_buffered_write_iomap_end() since the series was rebased onto
-# ntfs-next with the mrec_lock fix) and ntfs logged "Failed to
-# zero"; its write must return 5096 and the next fsync() must fail.
+# buffered write's ->iomap_end() in its stack trace and ntfs logged "Failed
+# to zero"; its write must return 5096 and the next fsync() must fail.
+# The ->iomap_end() is ntfs_write_iomap_end(), or since the rebase onto
+# ntfs-next with the mrec_lock fix ntfs_buffered_write_iomap_end(), which
+# the compiler inlines into ntfs_write_iomap_next(), so the trace may show
+# only that. ->iomap_begin() zeroes under ntfs_write_iomap_next() too, but
+# only the ->iomap_end() zeroing logs "Failed to zero".
 # With clusters larger than a page at least one attempt must hit it.  With
 # smaller ones the rest of the cluster lies in the folio the copy stopped
 # in, so the zeroing may allocate nothing that can fail.  Then ntfsck -n.
@@ -113,7 +116,8 @@ for n in range(1, 2000):
     i = log.find("FAULT_INJECTION: forcing a failure")
     trace = log[i:] if i >= 0 else ""
     # only the zeroing calls iomap_zero_range() under ->iomap_end()
-    if not re.search(r"ntfs_(buffered_)?write_iomap_end", trace) or \
+    if not re.search(r"ntfs_(buffered_)?write_iomap_end|ntfs_write_iomap_next",
+                     trace) or \
             "iomap_zero_range" not in trace:
         continue
     if "Failed to zero [" not in log:	# iomap got over the failure
