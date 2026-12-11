@@ -7,10 +7,12 @@
 # runlist kept the hole while the MFT record still described the old runs,
 # so the range read as zeroes until the inode was read again, and then read
 # its old data.  Both cases run every fault site of the operation with
-# /proc/thread-self/fail-nth set to 1, 2, 3, ...; after each attempt the file
-# is read with the page cache dropped (the inode kept in memory by an open
-# file descriptor) and again after a remount, and both reads must match: the new contents if the operation succeeded, the old
-# ones if it failed.
+# /proc/thread-self/fail-nth set to 1, 2, 3, ...; after each attempt the
+# file is read with the page cache dropped (an open file descriptor keeps
+# the inode in memory) and again after a remount.  Both reads must give the
+# new contents if the operation succeeded and the old ones if it failed; a
+# failed compressed write may leave each compression block old or new, but
+# the same in memory and on disk.
 #
 #   punch  fallocate(PUNCH_HOLE | KEEP_SIZE) of 256 KiB in the middle of a
 #          1 MiB file, at every cluster size in $CLUSTERS.
@@ -101,7 +103,15 @@ for n in range(1, 1000):
     os.close(fd)
     remount()
     ondisk = read()
-    if cached != want or ondisk != want:
+    ok = cached == want and ondisk == want
+    if not ok and kind == "zero" and r < 0 and cached == ondisk:
+        # the write replaces one compression block (16 clusters) at a time:
+        # after a failure each block holds its old or its new data
+        unit = 16 * cs
+        ok = len(ondisk) == SIZE and all(
+            ondisk[o:o + unit] in (old[o:o + unit], new[o:o + unit])
+            for o in range(0, SIZE, unit))
+    if not ok:
         def name(d):
             return "new" if d == new else "old" if d == old else "other"
         print("BAD", n, "returned", r, "expected", name(want), "read",
