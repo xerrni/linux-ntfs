@@ -14,6 +14,7 @@ delalloc_leak_edges fail
 delalloc_partial_fail fail
 delalloc_rollback_failure fail
 delalloc_st_blocks fail
+delalloc_edge_zero_abort fail
 delalloc_tail_zero_failure fail
 delalloc_zero_race fail
 # fstests_batch (fstests v4): generic/816 passes since 329758f9d73b, 817 and

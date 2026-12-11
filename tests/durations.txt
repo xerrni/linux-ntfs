@@ -28,6 +28,7 @@ delalloc_leak_edges 10
 aio_dio_partial 8
 ntfs_compressed_write_errors 8
 delalloc_st_blocks 7
+delalloc_edge_zero_abort 4
 keep_size_short_write 4
 killed_write_mmap 4
 ntfs_compressed_dir 4
