@@ -8,8 +8,8 @@
 # so the range read as zeroes until the inode was read again, and then read
 # its old data.  Both cases run every fault site of the operation with
 # /proc/thread-self/fail-nth set to 1, 2, 3, ...; after each attempt the file
-# is read with the page cache dropped and again after a remount, and both
-# reads must match: the new contents if the operation succeeded, the old
+# is read with the page cache dropped (the inode kept in memory by an open
+# file descriptor) and again after a remount, and both reads must match: the new contents if the operation succeeded, the old
 # ones if it failed.
 #
 #   punch  fallocate(PUNCH_HOLE | KEEP_SIZE) of 256 KiB in the middle of a
@@ -72,7 +72,12 @@ def op(fd):
 NTH = os.open("/proc/thread-self/fail-nth", os.O_RDWR)
 bad = failed = 0
 for n in range(1, 1000):
-    fd = os.open(p, os.O_WRONLY | os.O_TRUNC)
+    # a compressed file cannot be truncated: make a new one each time
+    if os.path.exists(p):
+        os.unlink(p)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT, 0o644)
+    if kind == "zero":
+        os.setxattr(p, "system.ntfs_attrib_be", b"\x00\x00\x08\x00")
     os.pwrite(fd, text(n, SIZE), 0)
     os.fsync(fd)
     os.close(fd)
@@ -88,11 +93,12 @@ for n in range(1, 1000):
     except OSError:
         left = 1
     os.pwrite(NTH, b"0", 0)
-    os.close(fd)
     want = new if r >= 0 else old
     if r < 0:
         failed += 1
+    # the open fd keeps the inode, and with it the runlist, in memory
     cached = read()
+    os.close(fd)
     remount()
     ondisk = read()
     if cached != want or ondisk != want:
@@ -116,11 +122,6 @@ for kind in punch zero; do
 		rm -f $IMG; truncate -s 64M $IMG
 		mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
 		mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount"; continue; }
-		touch "$M"/F
-		if [ $kind = zero ] &&
-		   ! setfattr -h -v 0x00000800 -n system.ntfs_attrib_be "$M"/F; then
-			fail "$tag set compressed"; umount "$M"; continue
-		fi
 		scan $kind $IMG "$cs" > "$W"/ph-scan.txt 2>&1
 		head -20 "$W"/ph-scan.txt
 		if ! grep -q "^END" "$W"/ph-scan.txt; then
