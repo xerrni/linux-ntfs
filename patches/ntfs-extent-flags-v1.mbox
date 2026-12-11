@@ -1,41 +1,49 @@
-From 47a1da6a336af473fa66d4f29c6467f215e4aaa8 Mon Sep 17 00:00:00 2001
+From d034e0638a738f5aab33a186546041a162dba9bc Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 12:10:27 +0100
 Subject: [PATCH] ntfs: give new attribute extents the flags of their attribute
 
-When the mapping pairs of a non-resident attribute no longer fit in the
-records it already has, __ntfs_attr_update_mapping_pairs() moves the
-rest into new extent records, creating each with flags 0. For a sparse
-(or compressed or encrypted) attribute the new extents therefore look
-like extents of a normal attribute. ntfs-3g and ntfs3 both copy the
-attribute's flags into a new extent.
+When the mapping pairs of a non-resident attribute no longer fit
+in the records it already has, __ntfs_attr_update_mapping_pairs() moves
+the rest into new extent records, creating each with flags 0.
+For a sparse, compressed or encrypted attribute the new extents
+therefore look like extents of a normal attribute. ntfs-3g and ntfs3
+both copy the attribute's flags into a new extent.
 
-ntfs3 validates each extent on its own flags. Since commit 20fd9f64c005
-("fs/ntfs3: reject out-of-range evcn in mi_enum_attr()") it refuses an
-extent of a "normal" attribute whose end vcn lies past the end of the
-volume, so a sparse file written by this driver that needed extents and
-reaches past the volume size is marked bad there:
+ntfs3 validates each extent by its own flags. Since commit 20fd9f64c005
+("fs/ntfs3: reject out-of-range evcn in mi_enum_attr()") it refuses
+an extent of a normal attribute whose last vcn lies past the end
+of the volume. When the mapping pairs of a sparse file written by this
+driver fill more than one MFT record and its last extent ends past
+the end of the volume, ntfs3 therefore marks the file bad:
 
   ntfs3(loop0): ino=1b, mi_enum_attr
 
 and cannot be read, although this driver, ntfs-3g and ntfsck accept it.
 
-Pass the compression, sparse and encryption flags of the attribute to
-ntfs_non_resident_attr_record_add() for new extents. Keep the rest of a
-later extent as it was: no compressed_size field, which only the first
-extent has, and compression unit 0. Readers take the compression unit
-from the first extent, and ntfs3 refuses a non-zero value in a later
-one, so storing it there would make compressed files extended by this
-driver unreadable for ntfs3. ntfs3 writes later extents the same way.
-Extents that existed before the attribute became sparse keep their
-flags, as with ntfs-3g.
+Pass the compression, sparse and encryption flags of the attribute
+to ntfs_non_resident_attr_record_add() for new extents. Make that
+function add the compressed_size field and set a non-zero compression
+unit only for the first extent (lowest vcn 0), so a later extent still
+has neither. Readers take the compression unit from the first extent,
+and ntfs3 refuses a non-zero value in a later one, so storing it there
+would make compressed files extended by this driver unreadable
+for ntfs3. ntfs3 writes later extents the same way. Extents created
+before the attribute became sparse are not updated, as with ntfs-3g.
 
-Reproduced on a copy of a 40 MiB volume with 512-byte clusters and
-fragmented free space: a 52 MiB sparse file written by this driver ends
-up in three MFT records, the last extent ending at vcn 106494 of 81919
-clusters.
+Reproduced on a 40 MiB volume with 512-byte clusters and fragmented free
+space. A 52 MiB sparse file written by this driver ends up in three MFT
+records, the last extent ending at vcn 106494 of 81919 clusters.
 
-Fixes: 1e9ea7e04472 ("Revert "fs: Remove NTFS classic"")
+A backport needs commit 8deea344965f ("ntfs: only require compressed
+size on first extent"). Without it this driver refuses sparse extents
+that have no compressed_size field, which includes every sparse
+or compressed extent this patch creates after the first.
+
+Fixes: 495e90fa3348 ("ntfs: update attrib operations")
+Cc: stable@vger.kernel.org # 7.3.x: 8deea344965f: ntfs: only require compressed size on first extent
+Cc: stable@vger.kernel.org # 7.3.x
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
  fs/ntfs/attrib.c | 47 ++++++++++++++++++++++++++++++++++++++++-------
  1 file changed, 40 insertions(+), 7 deletions(-)

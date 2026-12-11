@@ -1,14 +1,14 @@
-From b075b62fdbb9df02d49648b1c70bc7db69e97fbf Mon Sep 17 00:00:00 2001
+From c0f664700f3e8da28b39360dc351a941d66d6bd8 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 11:18:07 +0100
 Subject: [PATCH] ntfs: reject invalid compression units in attribute inodes
 
-ntfs_read_locked_inode() accepts only 0, the volume's sparse unit or the
-standard compression unit (4) as the compression unit of a sparse,
-uncompressed unnamed $DATA attribute. ntfs_read_locked_attr_inode(),
-which sets up named streams and the other attribute inodes, does not
-check the value of a sparse attribute at all before using it as a shift
-count:
+ntfs_read_locked_inode() accepts only 0, the volume's sparse unit
+or the standard compression unit (4) as the compression unit
+of a sparse, uncompressed unnamed $DATA attribute.
+ntfs_read_locked_attr_inode(), which sets up named streams and the other
+attribute inodes, does not check the value of a sparse attribute at all
+before using it as a shift count:
 
 	ni->itype.compressed.block_size = 1U <<
 			(a->data.non_resident.compression_unit +
@@ -17,37 +17,44 @@ count:
 	ni->itype.compressed.block_clusters = 1U <<
 			a->data.non_resident.compression_unit;
 
-A corrupted or crafted image with a sparse named stream whose compression
-unit is, for example, 20 on a volume with 4 KiB clusters, or 200 on any
-volume, makes these shifts exceed the width of the type:
+A corrupted or crafted image with a sparse named stream whose
+compression unit is, for example, 20 on a volume with 4 KiB clusters,
+or 200 on any volume, makes these shifts exceed the width of the type.
+On ntfs-next, with 20 and then 200:
 
-  UBSAN: shift-out-of-bounds in fs/ntfs/inode.c:1529:42
+  UBSAN: shift-out-of-bounds in fs/ntfs/inode.c:1561:42
   shift exponent 32 is too large for 32-bit type 'unsigned int'
-  UBSAN: shift-out-of-bounds in fs/ntfs/inode.c:1534:46
+
+  UBSAN: shift-out-of-bounds in fs/ntfs/inode.c:1566:46
   shift exponent 200 is too large for 32-bit type 'unsigned int'
 
-The same value in the unnamed stream of the same file is refused with
-"Found non-standard compression unit", so the outcome depends only on
-which stream carries it.
+Without UBSAN the shifts are undefined behaviour and leave meaningless
+compression block sizes in the inode. The same value in the unnamed
+stream of the same file is refused with "Found non-standard compression
+unit", so the outcome depends only on which stream carries it.
+Reproduced with crafted images that store compression units from 0 to 4,
+20, 31 and 200 in a named and in an unnamed sparse stream.
 
 Move the sparse check into a helper and use it for attribute inodes too.
 The values found on valid volumes (4 from Windows and ntfs-3g, 0 from
 ntfs3 and this driver, the volume's sparse unit) are still accepted.
 
-ntfs_read_locked_attr_inode() also calls NVolSetErrors() for
--EOPNOTSUPP and logs that it marks the inode bad, unlike
-ntfs_read_locked_inode() and ntfs_read_locked_index_inode(), so the same
-refusal would keep the volume marked dirty and block a read-write
-remount only when it hits a named stream. Treat -EOPNOTSUPP there like
-the other two do; besides the new check it is only returned by the
-compressed-attribute check right above it.
+Unlike ntfs_read_locked_inode() and ntfs_read_locked_index_inode(),
+ntfs_read_locked_attr_inode() logs -EOPNOTSUPP as a corrupt inode and
+calls NVolSetErrors() for it. That keeps the volume marked dirty and
+blocks a read-write remount, but only when the refusal hits an attribute
+inode such as a named stream. Treat -EOPNOTSUPP there like the other two
+do. Besides the new check, only the compressed-attribute check right
+above it returns -EOPNOTSUPP.
 
-The check relies on commit 87a548005f7a ("ntfs: accept standard sparse
-compression unit"); without it, sparse named streams written by ntfs-3g
-on volumes with clusters larger than 4 KiB would be refused.
+The hunk in ntfs_read_locked_inode() changes the check that
+commit 87a548005f7a ("ntfs: accept standard sparse compression unit")
+extended, so a backport needs that commit first.
 
 Fixes: 1e9ea7e04472 ("Revert "fs: Remove NTFS classic"")
 Cc: stable@vger.kernel.org # 7.3.x: 87a548005f7a: ntfs: accept standard sparse compression unit
+Cc: stable@vger.kernel.org # 7.3.x
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
  fs/ntfs/inode.c | 48 +++++++++++++++++++++++++++++++-----------------
  1 file changed, 31 insertions(+), 17 deletions(-)

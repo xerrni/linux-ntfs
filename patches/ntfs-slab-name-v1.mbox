@@ -1,29 +1,33 @@
-From a9a938d78e3ab093369e007ddb2a98f7dcf1a69d Mon Sep 17 00:00:00 2001
+From 249496dcdeef6f38bb859170c6382ffb4b5e2be9 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 14 Nov 2026 12:10:39 +0100
 Subject: [PATCH] ntfs: rename the extent inode slab cache
 
-ntfs3 has created a slab cache named "ntfs_inode_cache" since it was
-merged in v5.15. This driver creates a cache with the same name for its
-extent inodes. Kconfig allows both drivers at the same time (ntfs built
-in or as a module, ntfs3 as a module), and with CONFIG_DEBUG_VM whichever
-of them registers its cache second triggers
+ntfs3 has created a slab cache named "ntfs_inode_cache" since
+it was merged in v5.15. This driver creates a cache with the same name
+for its extent inodes. Kconfig allows both drivers at the same time
+(ntfs built in or as a module, ntfs3 as a module). When both are loaded
+on a kernel with CONFIG_DEBUG_VM, the one that creates its cache second
+triggers this warning, added by commit 4c39529663b9 ("slab: Warn
+on duplicate cache names when DEBUG_VM=y"):
 
   kmem_cache of name 'ntfs_inode_cache' already exists
   WARNING: mm/slab_common.c:111 at __kmem_cache_create_args+0xb0/0x410
 
-since commit 4c39529663b9 ("slab: Warn on duplicate cache names when
-DEBUG_VM=y"), and /proc/slabinfo and slabtop show two caches with the
-same name. The classic driver used this name too, but it was removed in
-v6.9, before that check was added, so the clash only appeared when the
-driver came back.
+The cache is still created, but /proc/slabinfo and slabtop then show two
+caches with the same name, even without CONFIG_DEBUG_VM. The classic
+driver used this name too, but the warning came in v6.12, after
+the driver was removed in v6.9, so it only appears now that the driver
+is back.
 
-Rename the cache to "ntfs_extent_inode_cache", which is what it holds.
-Inodes for the VFS come from ntfs_big_inode_cache. ntfs3's name is left
-alone because it has been visible to users for years.
+Rename the cache to "ntfs_extent_inode_cache", after what it holds. Only
+ntfs_alloc_extent_inode() allocates from it, and inodes for the VFS come
+from ntfs_big_inode_cache. ntfs3's name is left alone because it has
+been visible to users for years.
 
 Fixes: 1e9ea7e04472 ("Revert "fs: Remove NTFS classic"")
 Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
  fs/ntfs/super.c | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)
