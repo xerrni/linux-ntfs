@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Guest script (run with run_guest_script.sh): a buffered write into a hole
 # below initialized_size whose ->iomap_begin() cannot finish zeroing the
 # cluster around it, followed by a second write into the same cluster.
