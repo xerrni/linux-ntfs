@@ -28,9 +28,9 @@
 # section and test pairs; the dmesg check runs in every part.
 # shardable
 . "$HARNESS/guest_lib.sh"
-# CI branch btrfs-truncate-v5-ci only: the quick generic tests that need the
-# fsgqa user, most of them for setuid clearing, with 16K and 64K nodes
-FSTESTS_TESTS=${FSTESTS_TESTS:-generic/128 generic/193 generic/355 generic/673 generic/674 generic/675 generic/683 generic/684 generic/685 generic/686 generic/687 generic/688}
+# CI branch btrfs-truncate-v5-ci only: the two tests that failed in run
+# 49196363852 because of the guest tools, with 16K and 64K nodes
+FSTESTS_TESTS=${FSTESTS_TESTS:-generic/128 generic/193}
 SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k,btrfs_n64k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}
 TTIMEOUT=${FSTESTS_TEST_TIMEOUT:-900}
@@ -111,13 +111,13 @@ printf '#!/bin/sh\nfor a; do [ -n "$a" ] || exit 1; done\nexec %s "$@"\n' \
 # - su switches the user with setpriv, without PAM: the Ubuntu runner's su
 #   fails for fsgqa in the guest, and fstests then skipped every test that
 #   needs that user ("fsgqa cannot execute commands").
-echo "real su: $(echo /bin/true | su fsgqa 2>&1; echo "rc=$?")"
 cat > /mnt/bin/su <<'SU'
 #!/bin/sh
 shell= cmd= has_cmd= user=root
 while [ $# -gt 0 ]; do
 	case $1 in
 	-s) shell=$2; shift 2 ;;
+	-s*) shell=${1#-s}; shift ;;
 	-c) cmd=$2; has_cmd=1; shift 2 ;;
 	-|-l) shift ;;
 	-*) echo "su: option $1 not supported here" >&2; exit 1 ;;
@@ -133,6 +133,11 @@ exec "$@"
 SU
 chmod +x /mnt/bin/udevadm /mnt/bin/realpath /mnt/bin/su
 [ "$(echo 'id -un' | /mnt/bin/su fsgqa)" = fsgqa ] || fail "cannot run commands as fsgqa"
+# - the GNU chown, chgrp and touch where they are installed with a prefix: the
+#   messages of the uutils ones (Ubuntu 26.04) differ from generic/193.out
+for p in chown chgrp touch; do
+	if g=$(command -v gnu$p); then ln -sf "$g" /mnt/bin/$p; else echo "no gnu$p"; fi
+done
 export PATH=/mnt/bin:$PATH
 for p in mkfs.xfs xfs_io xfs_repair mkfs.ext4 e2fsck mkfs.btrfs btrfs; do
 	command -v $p > /dev/null || fail "no $p"
