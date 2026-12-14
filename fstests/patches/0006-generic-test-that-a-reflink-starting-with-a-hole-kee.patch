@@ -1,16 +1,26 @@
-From d1468c7b3233b7dcbe7cf62aa0187ebcd813fc3f Mon Sep 17 00:00:00 2001
+From f09769e5f4bd942cb4e63945b505aa4faee81c79 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Sat, 5 Dec 2026 20:48:48 +0100
-Subject: [PATCH 6/7] btrfs: test that a reflink starting with a hole keeps
- nbytes right
+Subject: [PATCH 2/4] generic: test that a reflink starting with a hole keeps
+ the block count
 
 A reflink whose source range starts with a hole drops the destination's
-extents under that hole in several transactions when there are many.
-The bytes dropped in a transaction that inserts no extent stayed in the
-destination's byte count, so stat() reported too many blocks and btrfs
-check reported "nbytes wrong". The test reflinks such a source over a
-file with 8000 small extents and checks the block count before and
-after a mount cycle; the fsck at the end checks it too.
+extents under that hole. Btrfs drops them in several transactions when
+there are many, and the bytes dropped in a transaction that inserted no
+extent stayed in the destination's byte count, so stat() reported too
+many blocks and btrfs check reported "nbytes wrong".
+
+The test punches out every other block of a preallocated range, which
+leaves 32768 extents, enough to fill about 40 leaves on btrfs even with
+64K nodes. It then reflinks a source that is a hole except for its last
+block over it, and checks the block count before and after a mount
+cycle; the fsck at the end checks it too. Nothing in it is specific to
+btrfs. On btrfs the bug needs the no-holes feature, which mkfs.btrfs
+enables by default since btrfs-progs 5.15.
+
+This exercises a bug fixed by the following kernel patch:
+
+  btrfs: update nbytes for every round of btrfs_replace_file_extents()
 
 Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
@@ -22,7 +32,7 @@ Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 
 diff --git a/tests/generic/819 b/tests/generic/819
 new file mode 100755
-index 00000000..ba1b6905
+index 00000000..15eeb77a
 --- /dev/null
 +++ b/tests/generic/819
 @@ -0,0 +1,62 @@
@@ -61,7 +71,7 @@ index 00000000..ba1b6905
 +
 +_scratch_mkfs >> "$seqres.full" 2>&1 || _fail "mkfs failed"
 +_scratch_mount
-+blksz=$(_get_block_size "$SCRATCH_MNT")
++blksz=$(_get_file_block_size "$SCRATCH_MNT")
 +len=$((nr_extents * 2 * blksz))
 +_require_fs_space "$SCRATCH_MNT" $((len / 1024 + 65536))
 +

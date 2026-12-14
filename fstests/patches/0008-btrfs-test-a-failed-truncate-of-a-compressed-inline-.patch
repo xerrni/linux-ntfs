@@ -1,34 +1,38 @@
-From 21964668699e24f52489d2ff63ba1f55ec66a8d8 Mon Sep 17 00:00:00 2001
+From 794bd6b3d2870da651412d9f24e96cc59ff3cfc2 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Mon, 7 Dec 2026 15:03:19 +0100
-Subject: [PATCH] btrfs: test a failed truncate of a compressed inline extent
+Subject: [PATCH 4/4] btrfs: test a failed truncate of a compressed inline
+ extent
 
 A compressed inline extent cannot be shrunk in place, so a shrinking
-truncate zeroes the rest of its block outside the transaction, after it
-has set the inode's on-disk size to the new size. When that zeroing fails
-with EDQUOT, the file kept the new size although the inline extent still
-held the old data, and after the next inode update a read through mmap of
-the last page returned the old bytes past EOF. The test truncates a
-3000-byte file to 1000 bytes at every qgroup headroom from 0 to 192 KiB,
-touches it, remounts, and checks that a failed truncate left the size at
-3000 and that the last page holds zeroes past EOF.
+truncate reserves space for its last block and zeroes the rest of the
+block outside the transaction, after it has set the inode's disk_i_size
+to the new size. When that reservation failed with EDQUOT, the file kept
+the new size although the inline extent still held the old data, and
+after the next inode update a read through mmap of the last page
+returned the old bytes past EOF. The test truncates a 3000-byte file to
+1000 bytes at qgroup headrooms from 0 to 192 KiB in steps of 4 KiB, each
+on its own file, touches it and remounts. A truncate that failed must
+have left the size at 3000, and the last page must hold zeroes past EOF.
 
 This exercises a bug fixed by the following kernel patch:
 
   btrfs: keep the size when truncating a compressed inline extent fails
+
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
- tests/btrfs/369     | 99 +++++++++++++++++++++++++++++++++++++++++++++
- tests/btrfs/369.out |  2 +
- 2 files changed, 101 insertions(+)
+ tests/btrfs/369     | 103 ++++++++++++++++++++++++++++++++++++++++++++
+ tests/btrfs/369.out |   2 +
+ 2 files changed, 105 insertions(+)
  create mode 100755 tests/btrfs/369
  create mode 100644 tests/btrfs/369.out
 
 diff --git a/tests/btrfs/369 b/tests/btrfs/369
 new file mode 100755
-index 00000000..6c242494
+index 00000000..4dd16003
 --- /dev/null
 +++ b/tests/btrfs/369
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,103 @@
 +#! /bin/bash
 +# SPDX-License-Identifier: GPL-2.0
 +# Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
@@ -44,6 +48,10 @@ index 00000000..6c242494
 +# held the old data. The next inode update wrote the size to the inode
 +# item, and a read through mmap of the last page returned the old bytes
 +# past EOF.
++#
++# This only shows on a kernel that has "btrfs: do not enforce qgroup limits on
++# truncate transactions". Without it the truncate already fails when it starts
++# its transaction, or the block fits too, and the test passes.
 +#
 +. ./common/preamble
 +_begin_fstest auto quick qgroup limit compress
