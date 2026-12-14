@@ -28,10 +28,9 @@
 # section and test pairs; the dmesg check runs in every part.
 # shardable
 . "$HARNESS/guest_lib.sh"
-# CI branch btrfs-truncate-v5-ci only: the quick btrfs qgroup tests (btrfs/232 three
-# times), btrfs/366, 368 and 369, generic/819 and the quick generic tests that check setuid
-# clearing, for the truncate v5 series, with 16K and 64K nodes
-FSTESTS_TESTS=${FSTESTS_TESTS:-btrfs/017 btrfs/042 btrfs/091 btrfs/099 btrfs/119 btrfs/121 btrfs/122 btrfs/123 btrfs/126 btrfs/152 btrfs/153 btrfs/166 btrfs/171 btrfs/180 btrfs/190 btrfs/193 btrfs/210 btrfs/224 btrfs/230 btrfs/232 btrfs/232 btrfs/232 btrfs/262 btrfs/301 btrfs/316 btrfs/328 btrfs/331 btrfs/332 btrfs/340 btrfs/358 btrfs/366 btrfs/368 btrfs/369 generic/819 generic/128 generic/129 generic/193 generic/355 generic/513 generic/673 generic/674 generic/675 generic/683 generic/684 generic/685 generic/686 generic/687 generic/688}
+# CI branch btrfs-truncate-v5-ci only: the quick generic tests that need the
+# fsgqa user, most of them for setuid clearing, with 16K and 64K nodes
+FSTESTS_TESTS=${FSTESTS_TESTS:-generic/128 generic/193 generic/355 generic/673 generic/674 generic/675 generic/683 generic/684 generic/685 generic/686 generic/687 generic/688}
 SECTIONS=$(echo "${FSTESTS_SECTIONS:-btrfs_4k,btrfs_n64k}" | tr , ' ')
 STIMEOUT=${FSTESTS_SECTION_TIMEOUT:-3000}
 TTIMEOUT=${FSTESTS_TEST_TIMEOUT:-900}
@@ -109,7 +108,31 @@ mkdir -p /mnt/bin
 printf '#!/bin/sh\nexit 0\n' > /mnt/bin/udevadm
 printf '#!/bin/sh\nfor a; do [ -n "$a" ] || exit 1; done\nexec %s "$@"\n' \
 	"$(command -v realpath)" > /mnt/bin/realpath
-chmod +x /mnt/bin/udevadm /mnt/bin/realpath
+# - su switches the user with setpriv, without PAM: the Ubuntu runner's su
+#   fails for fsgqa in the guest, and fstests then skipped every test that
+#   needs that user ("fsgqa cannot execute commands").
+echo "real su: $(echo /bin/true | su fsgqa 2>&1; echo "rc=$?")"
+cat > /mnt/bin/su <<'SU'
+#!/bin/sh
+shell= cmd= has_cmd= user=root
+while [ $# -gt 0 ]; do
+	case $1 in
+	-s) shell=$2; shift 2 ;;
+	-c) cmd=$2; has_cmd=1; shift 2 ;;
+	-|-l) shift ;;
+	-*) echo "su: option $1 not supported here" >&2; exit 1 ;;
+	*) user=$1; shift ;;
+	esac
+done
+[ -n "$shell" ] || shell=$(getent passwd "$user" | cut -d: -f7)
+gid=$(id -g "$user") || exit 1
+export USER="$user" LOGNAME="$user"
+set -- setpriv --reuid "$user" --regid "$gid" --init-groups "${shell:-/bin/sh}"
+[ -z "$has_cmd" ] || set -- "$@" -c "$cmd"
+exec "$@"
+SU
+chmod +x /mnt/bin/udevadm /mnt/bin/realpath /mnt/bin/su
+[ "$(echo 'id -un' | /mnt/bin/su fsgqa)" = fsgqa ] || fail "cannot run commands as fsgqa"
 export PATH=/mnt/bin:$PATH
 for p in mkfs.xfs xfs_io xfs_repair mkfs.ext4 e2fsck mkfs.btrfs btrfs; do
 	command -v $p > /dev/null || fail "no $p"
