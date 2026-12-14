@@ -43,6 +43,8 @@ delalloc_reserve_race fail
 # in ntfs-next by "ntfs: map a read past the end of the runlist as a hole".
 readahead_past_runlist pass
 ntfs_compressed_dir fail
+ntfs_compressed_past_2g fail
+ntfs_compressed_xattr_race fail
 ntfs_compressed_frag_write fail
 ntfs_compressed_stages fail
 ntfs_compressed_write_errors fail
@@ -65,4 +67,5 @@ truncate_shrink_failure fail
 # truncate up, fallocate() or the stream ioctl grew the file, is lost; the
 # two "ntfs: zero the old end-of-file folio before ..." patches fix it.
 eof_folio_race fail
+ntfs_falloc_zero_failure fail
 ntfs_punch_hole_errors fail
