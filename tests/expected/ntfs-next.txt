@@ -2,7 +2,8 @@
 # ntfs-next without any fix series, debug kernel from vm/build_kernel.sh,
 # DMESG_IGNORE='slab_common.c:111' (the boot-time duplicate slab name warning
 # that slab_cache_names checks on its own). Checked at ntfs-next 94ebffe9b5d7
-# (run 47402199449). "ntfs: trim the sizes after a short write" made
+# (run 47402199449), refreshed at b327e561ac1e (run 49189079032).
+# "ntfs: trim the sizes after a short write" made
 # aio_dio_partial, keep_size_short_write, killed_write_mmap and
 # short_write_size pass.
 # Format: test name, then pass or fail.
@@ -30,11 +31,11 @@ mkwrite_past_init fail
 # mmap_eof_extend: the in-record cases (a resident file) return the bytes
 # stored past the end of file once a write extends it; "ntfs: zero the old
 # end-of-file folio before a write extends the file" fixes them.
-mmap_eof_extend fail
+mmap_eof_extend pass
 # mmap_store_after_extend: the 512 B cluster cases where a write grows
 # the file lose the store; "ntfs: zero the old end-of-file folio before a
 # write extends the file" fixes them.
-mmap_store_after_extend fail
+mmap_store_after_extend pass
 # delalloc_reserve_race: two buffered writes can reserve the same free
 # clusters, so writeback later fails with ENOSPC; "ntfs: reserve delalloc
 # clusters in one atomic step" fixes it.
@@ -50,8 +51,8 @@ ntfs_compressed_stages fail
 ntfs_compressed_write_errors fail
 short_copy_stale fail
 short_write_size pass
-slab_cache_names fail
-sparse_cu_crafted fail
+slab_cache_names pass
+sparse_cu_crafted pass
 sparse_cu_read pass
 sparse_cu_rw pass
 stale_wb_race fail
@@ -62,10 +63,10 @@ init_extend_stale fail
 # truncate_shrink_failure: the shrink frees the clusters and writes the
 # smaller allocated size before the data size; fixed by "ntfs: write new
 # sizes before freeing clusters when shrinking".
-truncate_shrink_failure fail
+truncate_shrink_failure pass
 # eof_folio_race: a store through a writable mapping, made once a write,
 # truncate up, fallocate() or the stream ioctl grew the file, is lost; the
 # two "ntfs: zero the old end-of-file folio before ..." patches fix it.
-eof_folio_race fail
+eof_folio_race pass
 ntfs_falloc_zero_failure fail
 ntfs_punch_hole_errors fail
