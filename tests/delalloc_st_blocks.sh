@@ -20,6 +20,10 @@
 #           a file on the full volume; sync_file_range() of the first MiB
 #           only, which allocates one of the two delalloc runs: st_blocks
 #           must not change
+#   extents a named stream whose mapping pairs fill several MFT records: 1 MiB
+#           into a hole at its start and 1 MiB at its end; sync_file_range()
+#           of the end only: the delalloc run at the start, in the first
+#           record, must still be counted
 # The stream case also checks st_blocks of the file that holds the stream.
 . "$HARNESS/guest_lib.sh"
 mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
@@ -38,26 +42,27 @@ check() {	# check TAG PATH BEFORE_FSYNC AFTER_FSYNC
 		echo "PASS: $tag"
 	fi
 }
-split() {	# split TAG PATH: two delalloc runs, writeback of the first only
-	local tag=$1 p=$2 b1 b2 b3
+split() {	# split TAG PATH [OFFSET]: two delalloc runs, at 0 and at OFFSET
+	# (2 MiB), writeback of the first only, or with OFFSET of the second
+	local tag=$1 p=$2 ofs=${3:-$((2 << 20))} b1 b2 b3 b4
 	mark "$tag"
 	touch "${p%%:*}"
-	xfs_io -f -c "pwrite -q 0 1m" -c "pwrite -q 2m 1m" "$p"
+	xfs_io -f -c "pwrite -q 0 1m" -c "pwrite -q $ofs 1m" "$p"
 	b1=$(blocks "$p")
 	python3 -c "import ctypes, os, sys
 fd = os.open(sys.argv[1], os.O_RDWR)
 libc = ctypes.CDLL(None, use_errno=True)
-# SYNC_FILE_RANGE_WAIT_BEFORE | WRITE | WAIT_AFTER of the first MiB
-sys.exit(libc.sync_file_range(fd, ctypes.c_longlong(0), ctypes.c_longlong(1 << 20), 7))" "$p" ||
+# SYNC_FILE_RANGE_WAIT_BEFORE | WRITE | WAIT_AFTER of 1 MiB
+sys.exit(libc.sync_file_range(fd, ctypes.c_longlong(int(sys.argv[2])), ctypes.c_longlong(1 << 20), 7))" "$p" "${3:-0}" ||
 		fail "$tag sync_file_range"
 	b2=$(blocks "$p")
 	xfs_io -c fsync "$p"
 	b3=$(blocks "$p")
 	umount "$M"; mount -i -t ntfs -o loop,streams_interface=windows $IMG "$M"
 	b4=$(blocks "$p")
-	echo "$tag: st_blocks $b1 written, $b2 after writeback of the first run, $b3 after fsync, $b4 after remount"
+	echo "$tag: st_blocks $b1 written, $b2 after writeback of one run, $b3 after fsync, $b4 after remount"
 	if [ "$b2" != "$b4" ] || [ "$b3" != "$b4" ]; then
-		fail "$tag: st_blocks $b2 after writeback of the first run, $b3 after fsync, $b4 after remount"
+		fail "$tag: st_blocks $b2 after writeback of one run, $b3 after fsync, $b4 after remount"
 	else
 		echo "PASS: $tag"
 	fi
@@ -87,6 +92,17 @@ for cs in $CLUSTERS; do
 	fi
 
 	split "split-stream c$cs" "$M"/s2:data
+
+	# 1500 single clusters with holes between them, from 1 MiB on
+	touch "$M"/s3
+	python3 -c "import os, sys
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT)
+cs = int(sys.argv[2])
+for i in range(1500):
+    os.pwrite(fd, b'x' * cs, (1 << 20) + 2 * i * cs)
+os.fsync(fd)" "$M"/s3:data "$cs" || fail "extents c$cs setup"
+	split "extents c$cs" "$M"/s3:data $(( (1 << 20) + (3000 * cs + (1 << 20)) / (1 << 20) * (1 << 20) ))
+	rm "$M"/s3
 
 	# leave about 3 % of the volume free: update_mp is forced below 5 %
 	sync
