@@ -112,6 +112,7 @@ its usage with `--help`.
 | dio_unaligned_hole | an O_DIRECT write that is not aligned to the logical block size fails with EINVAL and changes nothing, in allocated clusters, a hole and past the end of the file |
 | delalloc_accounting | free space reported by statfs() while delayed allocations are pending, after truncate, unlink and remount |
 | delalloc_alloc_failure | a cluster allocation that fails with ENOMEM keeps other files' delalloc reservations |
+| delalloc_falloc_leak | punching, collapsing or truncating a range that a failed writeback left delalloc gives its reservation back (fault injection) |
 | delalloc_leak_edges | a failed write releases its reservation also when iomap hands a clean cluster at EOF over in two parts (1 KiB and 2 KiB clusters) and when its rollback drops a zeroed cluster below a KEEP_SIZE preallocation |
 | delalloc_failed_write | a failed buffered write into a hole releases its reservation |
 | delalloc_partial_fail | a failed unaligned write into a hole leaves at most its two zeroed edge clusters allocated, also with 1 KiB and 2 KiB clusters, and no old data |
