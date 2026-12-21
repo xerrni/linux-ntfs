@@ -61,6 +61,7 @@ for n in range(1, 200):
     clear(nth)
     os.close(nth)
     if left != "0":
+        os.close(fd)
         break
     size = os.fstat(fd).st_size
     what = f"errno {err}, size {size}"

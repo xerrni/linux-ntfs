@@ -6,7 +6,7 @@
 # whose headers say what each one does, and turns their BAD lines into FAIL.
 # Not in the default test list; run it by name. Needs CONFIG_FAULT_INJECTION
 # (the "debug" flavour of build_kernel.sh) and btrfs-progs. About two minutes.
-# BTRFS_ONLY="gup left" runs only those scripts.
+# BTRFS_ONLY="gup,left" runs only those scripts.
 . "$HARNESS/guest_lib.sh"
 mountpoint -q /mnt || mount -t tmpfs -o size=2g tmpfs /mnt
 if ! command -v mkfs.btrfs > /dev/null || ! grep -qw btrfs /proc/filesystems; then
@@ -16,7 +16,7 @@ if ! command -v mkfs.btrfs > /dev/null || ! grep -qw btrfs /proc/filesystems; th
 fi
 for s in "$HARNESS"/btrfs/*.sh; do
 	t=${s##*/}; t=${t%.sh}
-	if [ -n "${BTRFS_ONLY:-}" ] && [[ " $BTRFS_ONLY " != *" ${t#truncate_} "* ]]; then
+	if [ -n "${BTRFS_ONLY:-}" ] && [[ " ${BTRFS_ONLY//,/ } " != *" ${t#truncate_} "* ]]; then
 		continue
 	fi
 	mark "btrfs $t"
