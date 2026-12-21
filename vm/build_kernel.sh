@@ -75,7 +75,7 @@ if [ "$flavour" = debug ]; then
 	    -e DETECT_HUNG_TASK -e SOFTLOCKUP_DETECTOR -e BUG_ON_DATA_CORRUPTION \
 	    -e DEBUG_VM -e DEBUG_PAGEALLOC -e PAGE_POISONING -e FAULT_INJECTION \
 	    -e FAILSLAB -e FAIL_PAGE_ALLOC -e FAULT_INJECTION_DEBUG_FS \
-	    -e KFENCE -e PANIC_ON_OOPS
+	    -e KFENCE -e PANIC_ON_OOPS -e FORTIFY_SOURCE
 	# btrfs asserts, and lockdep tables large enough that lockdep stays on
 	# through a long btrfs run
 	cfg -e BTRFS_ASSERT --set-val LOCKDEP_BITS 17 --set-val LOCKDEP_CHAINS_BITS 19 \
