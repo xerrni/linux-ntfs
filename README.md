@@ -115,6 +115,7 @@ its usage with `--help`.
 | delalloc_failed_write | a failed buffered write into a hole releases its reservation |
 | delalloc_partial_fail | a failed unaligned write into a hole leaves at most its two zeroed edge clusters allocated, also with 1 KiB and 2 KiB clusters, and no old data |
 | delalloc_st_blocks | st_blocks with delayed allocation matches what it is after writeback and remount |
+| attr_st_blocks | st_blocks of a file does not change when a large extended attribute grows |
 | delalloc_rollback_failure | a failed buffered write whose rollback fails part way (injected ENOMEM in its zeroing or its initialized size update) releases the delalloc clusters whose folios the rollback dropped |
 | ntfs_punch_hole_errors | a hole punch (fallocate PUNCH_HOLE, and a compressed overwrite with zeroes) that fails at any fault site leaves the file as it was, the same before and after a remount; needs the debug flavour |
 | ntfs_falloc_zero_failure | a fallocate() whose zeroing fails (dm-flakey write errors) leaves the hole reading as zeroes, not the old contents of the new clusters |
@@ -122,6 +123,7 @@ its usage with `--help`.
 | ntfs_compressed_xattr_race | compressed writes hold mrec_lock while they replace the attribute list that getxattr() in other processes walks (KASAN) |
 | truncate_shrink_failure | a shrinking truncate that fails part way (injected ENOMEM in the shrink) leaves a file that loads after a remount, with the old or the new size and its data below the new size |
 | delalloc_tail_zero_failure | a short buffered write whose zeroing of the rest of its cluster fails (injected ENOMEM) makes the next fsync() fail |
+| delalloc_partial_cluster | a cluster that a short buffered write could not zero to its end (injected ENOMEM) shows no old disk contents after later writes dirtied one block of each of its pages |
 | delalloc_zero_race | writes into holes racing with FIEMAP_FLAG_SYNC writeback never expose old disk contents |
 | hole_fill_stale | direct I/O writes and write faults into holes never expose old disk contents |
 | short_copy_stale | a buffered write whose copy stops inside a cluster leaves the rest of it zeroed |

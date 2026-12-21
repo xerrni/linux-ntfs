@@ -8,6 +8,7 @@
 # short_write_size pass.
 # Format: test name, then pass or fail.
 aio_dio_partial pass
+attr_st_blocks fail
 delalloc_accounting fail
 delalloc_alloc_failure fail
 delalloc_failed_write fail
@@ -16,6 +17,7 @@ delalloc_partial_fail fail
 delalloc_rollback_failure fail
 delalloc_st_blocks fail
 delalloc_edge_zero_abort fail
+delalloc_partial_cluster fail
 delalloc_tail_zero_failure fail
 delalloc_zero_race fail
 # fstests_batch (fstests v4): generic/816 passes since 329758f9d73b, 817 and
