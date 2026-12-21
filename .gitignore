@@ -10,4 +10,5 @@ __pycache__/
 repro-out/
 results-*.txt
 tests/init_extend_stale
+tests/vdl_write_stale
 tests/eof_folio_race

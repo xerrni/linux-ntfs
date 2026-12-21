@@ -66,6 +66,9 @@ stale_write_mapping fail
 # init_extend_stale: a write raises initialized_size before its copy and
 # zeroes nothing from the old initialized size when it starts below it.
 init_extend_stale fail
+# vdl_write_stale: a buffered write raises initialized_size over clusters
+# that still hold old data before it copies (not fixed by any series yet)
+vdl_write_stale fail
 # truncate_shrink_failure: the shrink frees the clusters and writes the
 # smaller allocated size before the data size; fixed by "ntfs: write new
 # sizes before freeing clusters when shrinking".
