@@ -120,6 +120,7 @@ its usage with `--help`.
 | ntfs_punch_hole_errors | a hole punch (fallocate PUNCH_HOLE, and a compressed overwrite with zeroes) that fails at any fault site leaves the file as it was, the same before and after a remount; needs the debug flavour |
 | ntfs_falloc_zero_failure | a fallocate() whose zeroing fails (dm-flakey write errors) leaves the hole reading as zeroes, not the old contents of the new clusters |
 | ntfs_compressed_past_2g | a write to part of a compression block at and past 2 GiB keeps the rest of the block |
+| ntfs_compressed_short_alloc | a file with a few clusters allocated by fallocate() cannot be compressed, or takes compressed writes without damage |
 | ntfs_compressed_xattr_race | compressed writes hold mrec_lock while they replace the attribute list that getxattr() in other processes walks (KASAN) |
 | truncate_shrink_failure | a shrinking truncate that fails part way (injected ENOMEM in the shrink) leaves a file that loads after a remount, with the old or the new size and its data below the new size |
 | delalloc_tail_zero_failure | a short buffered write whose zeroing of the rest of its cluster fails (injected ENOMEM) makes the next fsync() fail |

@@ -35,6 +35,7 @@ delalloc_writeback_error 8
 keep_size_short_write 4
 killed_write_mmap 4
 ntfs_compressed_dir 4
+ntfs_compressed_short_alloc 5
 short_copy_stale 4
 stale_write_mapping 4
 init_extend_stale 4
