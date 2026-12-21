@@ -45,7 +45,7 @@ for cs in $CLUSTERS; do
 	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
 	mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount"; continue; }
 	if python3 - "$M" "$cs" <<'PY'; then echo "PASS: $tag"; else fail "$tag"; fi
-import ctypes, errno, mmap, os, re, sys, time
+import ctypes, errno, mmap, os, sys, time
 mnt, cs = sys.argv[1], int(sys.argv[2])
 PAGE = mmap.PAGESIZE
 path = os.path.join(mnt, "f")

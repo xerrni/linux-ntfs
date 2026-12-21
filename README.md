@@ -124,6 +124,7 @@ its usage with `--help`.
 | truncate_shrink_failure | a shrinking truncate that fails part way (injected ENOMEM in the shrink) leaves a file that loads after a remount, with the old or the new size and its data below the new size |
 | delalloc_tail_zero_failure | a short buffered write whose zeroing of the rest of its cluster fails (injected ENOMEM) makes the next fsync() fail |
 | delalloc_partial_cluster | a cluster that a short buffered write could not zero to its end (injected ENOMEM) shows no old disk contents after later writes dirtied one block of each of its pages |
+| delalloc_writeback_error | a cluster that writeback could not allocate (injected ENOMEM) shows no old disk contents after a later 512-byte write to each of its pages |
 | delalloc_zero_race | writes into holes racing with FIEMAP_FLAG_SYNC writeback never expose old disk contents |
 | hole_fill_stale | direct I/O writes and write faults into holes never expose old disk contents |
 | short_copy_stale | a buffered write whose copy stops inside a cluster leaves the rest of it zeroed |
