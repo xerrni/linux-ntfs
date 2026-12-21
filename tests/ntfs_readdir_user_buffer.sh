@@ -17,6 +17,8 @@
 #    are deleted, and while the names returned are.
 # 4. hidden: a directory where most files are hidden, mounted with nohidden,
 #    lists only the others, however large the buffer is.
+# 5. unsorted: in a damaged index, where a third of the names are the same, one
+#    call with a large buffer returns no name twice from the same position.
 # Then ntfsck -n and a dmesg check.  STEPS runs only some of them.
 #
 # Example:
@@ -42,6 +44,8 @@ def parse(raw):
     i, out = 0, []
     while i < len(raw):
         ino, off, reclen, typ = struct.unpack_from("<QqHB", raw, i)
+        if not reclen:
+            raise SystemExit(f"FAIL: empty entry at {i} of {len(raw)}")
         out.append((raw[i + 19:i + reclen].split(b"\0")[0].decode(), off, typ, ino))
         i += reclen
     return out
@@ -111,6 +115,52 @@ if what in ("order", "race"):
     sys.exit()
 
 files, bad = int(sys.argv[3]), 0
+if what == "damage":
+    # Give the entries of the second third of n00000, n00001, ... one name.
+    same, done = f"n{files // 3:05d}".encode("utf-16-le"), 0
+    with open(mnt, "r+b") as f:
+        img = mmap.mmap(f.fileno(), 0)
+        pos = img.find(b"INDX")
+        while pos >= 0:
+            uo, uc = struct.unpack_from("<HH", img, pos + 4)
+            size = (uc - 1) * 512
+            if pos % 512 or not 512 <= size <= 65536 or pos + size > len(img):
+                pos = img.find(b"INDX", pos + 1)
+                continue
+            b = bytearray(img[pos:pos + size])
+            for i in range(1, uc):    # undo the fixups
+                b[i * 512 - 2:i * 512] = b[uo + 2 * i:uo + 2 * i + 2]
+            ent, end = (0x18 + v for v in struct.unpack_from("<II", b, 0x18))
+            while ent + 0x52 <= end and not b[ent + 12] & 2:
+                nlen = b[ent + 0x50]
+                name = bytes(b[ent + 0x52:ent + 0x52 + 2 * nlen]).decode("utf-16-le")
+                if nlen == 6 and name[0] == "n" and files // 3 < int(name[1:]) < 2 * files // 3:
+                    b[ent + 0x52:ent + 0x5e] = same
+                    done += 1
+                ent += struct.unpack_from("<H", b, ent + 8)[0]
+            for i in range(1, uc):    # and do them again
+                b[uo + 2 * i:uo + 2 * i + 2] = b[i * 512 - 2:i * 512]
+                b[i * 512 - 2:i * 512] = b[uo:uo + 2]
+            img[pos:pos + size] = bytes(b)
+            pos = img.find(b"INDX", pos + size)
+    print(f"damage: {done} names changed")
+    sys.exit(done < files // 4)
+if what in ("fill", "unsorted"):
+    d = f"{mnt}/unsorted"
+    if what == "fill":
+        os.mkdir(d)
+        for i in range(files):
+            open(f"{d}/n{i:05d}", "w").close()
+        sys.exit()
+    size = 1 << 21
+    buf = ctypes.create_string_buffer(size)
+    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    n = getdents(fd, ctypes.addressof(buf), size)    # before buf.raw copies the buffer
+    got = parse(buf.raw[:n])
+    if len(got) > files + 2 or len(got) < files // 3:
+        print(f"FAIL: one call returned {len(got)} names, the index has {files + 2}")
+    print(f"unsorted: {len(got)} names")
+    sys.exit()
 if what in ("hide", "hidden"):
     d = f"{mnt}/hidden"
     # hide_dot_files hides the names with a leading dot, "!" sorts before them.
@@ -164,7 +214,8 @@ for size in 300, 1000, 4096, 32768, 262144:
 size = 1 << 21
 buf = ctypes.create_string_buffer(size)
 fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
-got = parse(buf.raw[:getdents(fd, ctypes.addressof(buf), size)])
+n = getdents(fd, ctypes.addressof(buf), size)    # before buf.raw copies the buffer
+got = parse(buf.raw[:n])
 if got != full:
     print(f"FAIL: one call with a large buffer: {len(got)} entries, {len(full)} expected")
     bad += 1
@@ -245,7 +296,11 @@ for cs in $CLUSTERS; do
 			stuck=1
 			break
 		fi
-		if grep -qE 'FAIL|Error' /mnt/readdir.out; then
+		wait $pid
+		rc=$?
+		# a step that was killed prints no FAIL
+		if [ $rc != 0 ] || grep -qE 'FAIL|Error' /mnt/readdir.out ||
+			! grep -q "^$step: " /mnt/readdir.out; then
 			fail "$tag $step"
 		else
 			echo "PASS: $tag $step"
@@ -268,6 +323,23 @@ for cs in $CLUSTERS; do
 		umount "$M"
 	fi
 	run_ntfsck $IMG "readdir-user-buffer-c$cs"
+	if [[ " ${STEPS:-unsorted} " == *" unsorted "* ]]; then
+		rm -f $IMG; truncate -s 256M $IMG
+		mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 &&
+			mount -i -t ntfs -o loop $IMG "$M" &&
+			python3 /mnt/readdir.py "$M" fill "${FILES:-3000}" && umount "$M" &&
+			python3 /mnt/readdir.py $IMG damage "${FILES:-3000}" &&
+			mount -i -t ntfs -o loop,ro $IMG "$M" &&
+			timeout 60 python3 /mnt/readdir.py "$M" unsorted "${FILES:-3000}" > /mnt/readdir.out 2>&1
+		rc=$?
+		cat /mnt/readdir.out
+		if [ $rc != 0 ] || grep -qE 'FAIL|Error' /mnt/readdir.out; then
+			fail "$tag unsorted"
+		else
+			echo "PASS: $tag unsorted"
+		fi
+		umount "$M"
+	fi
 done
 dmesg_check
 echo "### done"
