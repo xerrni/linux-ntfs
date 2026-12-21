@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Guest script (run with run_guest_script.sh): btrfs truncates that fail, at
+# the qgroup limit or with an injected allocation failure. The file must keep
+# its size and data, or be truncated: no zeroes in place of data, no old data
+# past EOF, and nothing for "btrfs check". Runs the scripts of tests/btrfs/,
+# whose headers say what each one does, and turns their BAD lines into FAIL.
+# Not in the default test list; run it by name. Needs CONFIG_FAULT_INJECTION
+# (the "debug" flavour of build_kernel.sh) and btrfs-progs. About a minute.
+. "$HARNESS/guest_lib.sh"
+mountpoint -q /mnt || mount -t tmpfs -o size=2g tmpfs /mnt
+if ! command -v mkfs.btrfs > /dev/null || ! grep -qw btrfs /proc/filesystems; then
+	fail "no mkfs.btrfs, or a kernel without btrfs"
+	echo "### done"
+	exit 0
+fi
+for s in "$HARNESS"/btrfs/*.sh; do
+	t=${s##*/}; t=${t%.sh}
+	mark "btrfs $t"
+	SECS=${SECS:-8} bash "$s" "/mnt/$t" > "/mnt/$t.out" 2>&1
+	cat "/mnt/$t.out"
+	if grep -q '^BAD' "/mnt/$t.out" || ! grep -q '^\(RESULT\|same-size\)' "/mnt/$t.out"; then
+		fail "btrfs $t"
+	else
+		echo "PASS: btrfs $t"
+	fi
+	rm -rf "/mnt/${t:?}"
+done
+dmesg_check
+echo "### done"
