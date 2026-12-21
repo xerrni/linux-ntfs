@@ -51,7 +51,16 @@ done
 (cd "$ird" && find . | cpio -o -H newc --quiet) > "$work/initramfs.cpio"
 
 # --- boot ---------------------------------------------------------------------
-timeout "${TIMEOUT:-1800}" qemu-system-x86_64 -enable-kvm -cpu host -m "${MEM:-3G}" -smp "${SMP:-2}" -nographic -no-reboot \
+# On a desktop the VM only gets the CPU and disk time that nothing else wants.
+# chrt alone orders tasks within one cgroup, so the VM gets an idle cgroup too.
+# VM_PRIORITY=normal turns it off. Without a systemd user session (CI) it is off.
+idle=()
+if [ "${VM_PRIORITY:-idle}" = idle ] &&
+	systemctl --user set-property --runtime build.slice CPUWeight=idle 2>/dev/null; then
+	idle=(systemd-run --user --scope --quiet --collect --expand-environment=no
+	      --slice=build.slice -p CPUWeight=idle chrt -i 0 ionice -c 3)
+fi
+"${idle[@]}" timeout "${TIMEOUT:-1800}" qemu-system-x86_64 -enable-kvm -cpu host -m "${MEM:-3G}" -smp "${SMP:-2}" -nographic -no-reboot \
 	-kernel "$kernel" -initrd "$work/initramfs.cpio" \
 	-append "console=ttyS0 panic=-1 loglevel=4 mitigations=off ${APPEND:-} ntfsvm.work=$work ntfsvm.script=$script" \
 	-virtfs local,path=/,mount_tag=root,security_model=none,readonly=on,multidevs=remap \
