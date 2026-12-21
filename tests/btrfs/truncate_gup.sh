@@ -11,7 +11,8 @@
 #
 # Losses after a truncate that worked are counted apart, as KNOWN: btrfs
 # for-next has them on its own (2 of 120 truncates at fbedd949320), with
-# "marked dirty without notifying the fs" from the fsync that follows.
+# "marked dirty without notifying the fs" from the fsync that follows, or from
+# the writeback in the truncate itself, which then fails with EUCLEAN.
 #
 #   truncate_gup.sh SCRATCH_DIR
 #
@@ -36,7 +37,7 @@ if ! command -v dmsetup > /dev/null; then
 	exit 0
 fi
 python3 - "$W" <<'PY'
-import collections, functools, mmap, os, subprocess, sys, threading, time
+import collections, errno, functools, mmap, os, subprocess, sys, threading, time
 print = functools.partial(print, flush=True)
 W = sys.argv[1]
 img, src, m = f"{W}/g.img", f"{W}/src.img", f"{W}/mnt"
@@ -104,7 +105,8 @@ for n in range(int(os.environ.get("FROM", 1)), int(os.environ.get("TO", 30)) + 1
         res["aborted"] += 1
         sh(f"umount {m}; mkfs.btrfs -q -f {img}; mount -o loop {img} {m}")
         continue
-    tag = "BAD" if err else "KNOWN"
+    failed = err and err != errno.EUCLEAN
+    tag = "BAD" if failed else "KNOWN"
     try:
         os.fsync(fd)
     except OSError as e:
@@ -115,7 +117,7 @@ for n in range(int(os.environ.get("FROM", 1)), int(os.environ.get("TO", 30)) + 1
     for what, d in ("before", live), ("after", disk):
         lost = sum(c != 0x44 for c in d[:NEW]) if d[:NEW] != b"D" * NEW else 0
         if lost:
-            if err:
+            if failed:
                 bad += 1
             else:
                 known += 1
@@ -124,6 +126,6 @@ for n in range(int(os.environ.get("FROM", 1)), int(os.environ.get("TO", 30)) + 1
     os.unlink(f"{m}/f{n}")
 sh(f"umount {m}; dmsetup remove --noudevsync gup; losetup -d {loop}")
 sys.stdout.flush()
-print(f"RESULT G: bad={bad}, KNOWN losses after a truncate that worked {known}, (errno, size): {dict(res)}")
+print(f"RESULT G: bad={bad}, KNOWN losses from the for-next bug {known}, (errno, size): {dict(res)}")
 PY
 echo "=== end"
