@@ -1,8 +1,7 @@
-From 6c2b5dac135102d90224a95ca558ce192043218f Mon Sep 17 00:00:00 2001
+From 3eaa6282586e7631ccc5b5c093d9eeb523edf917 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Mon, 7 Dec 2026 15:03:19 +0100
-Subject: [PATCH 4/4] btrfs: test a failed truncate of a compressed inline
- extent
+Subject: [PATCH] btrfs: test a failed truncate of a compressed inline extent
 
 A compressed inline extent cannot be shrunk in place, so a shrinking
 truncate reserves space for its last block and zeroes the rest
@@ -23,18 +22,18 @@ This exercises a bug fixed by the following kernel patch:
 
 Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
- tests/btrfs/369     | 110 ++++++++++++++++++++++++++++++++++++++++++++
+ tests/btrfs/369     | 111 ++++++++++++++++++++++++++++++++++++++++++++
  tests/btrfs/369.out |   2 +
- 2 files changed, 112 insertions(+)
+ 2 files changed, 113 insertions(+)
  create mode 100755 tests/btrfs/369
  create mode 100644 tests/btrfs/369.out
 
 diff --git a/tests/btrfs/369 b/tests/btrfs/369
 new file mode 100755
-index 00000000..a01a0692
+index 00000000..f2daa05c
 --- /dev/null
 +++ b/tests/btrfs/369
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,111 @@
 +#! /bin/bash
 +# SPDX-License-Identifier: GPL-2.0
 +# Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
@@ -54,9 +53,10 @@ index 00000000..a01a0692
 +# A failed truncate must also not leave the file with its old size but zeroes
 +# in the page cache in place of the data past the new size.
 +#
-+# This only shows on a kernel that has "btrfs: do not enforce qgroup limits on
-+# truncate transactions". Without it the truncate already fails when it starts
-+# its transaction, or the block fits too, and the test passes.
++# The first problem only shows on a kernel that has "btrfs: do not enforce
++# qgroup limits on truncate transactions". Without it the truncate already
++# fails when it starts its transaction, and the test fails because of the
++# zeroes in the page cache.
 +#
 +. ./common/preamble
 +_begin_fstest auto quick qgroup limit compress
@@ -153,6 +153,3 @@ index 00000000..65fd0b64
 @@ -0,0 +1,2 @@
 +QA output created by 369
 +Silence is golden
--- 
-2.56.1
-
