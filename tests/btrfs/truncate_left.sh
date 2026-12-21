@@ -6,10 +6,11 @@
 #   write    write one block at 48 KiB,
 #   append   write from 20000 to 64 KiB,
 #   evict    drop the inode from memory, and then append like that,
-#   falloc   fallocate() the first 64 KiB, or
+#   falloc   fallocate() the first 64 KiB (this one truncates to 16384 bytes: the
+#            write of a partial last block splits the old extent at EOF), or
 #   partial  extend the file to 32 KiB, drop the inode from memory, fsync the
 #            file and use a copy of the device taken then, as after a crash,
-# and mount again: the bytes past 20000 must be zeroes (but for what was
+# and mount again: the bytes past the new size must be zeroes (but for what was
 # written) and "btrfs check" must find nothing.
 #
 #   truncate_left.sh SCRATCH_DIR
@@ -34,7 +35,7 @@ import ctypes, os, subprocess, sys
 libc = ctypes.CDLL(None)
 W = sys.argv[1]
 img, m = f"{W}/l.img", f"{W}/mnt"
-OLD, NEW = 65536, 20000
+OLD = 65536
 data = bytes(i // 4096 + 1 for i in range(OLD))
 
 
@@ -52,6 +53,7 @@ def clear(nth):
 res, hit = {}, {}
 for feat in "no-holes", "^no-holes":
     for how in os.environ.get("HOW", "extend,write,append,evict,falloc,partial").split(","):
+        NEW = 16384 if how == "falloc" else 20000
         for n in range(int(os.environ.get("FROM", 1)), 200):
             sh(f"umount {m}; rm -f {img}; truncate -s 1G {img}; mkfs.btrfs -q -f -O {feat} {img}; mount -o loop {img} {m}")
             if not os.path.ismount(m):
