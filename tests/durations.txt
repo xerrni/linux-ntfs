@@ -27,6 +27,7 @@ delalloc_accounting 11
 delalloc_leak_edges 10
 aio_dio_partial 8
 delalloc_falloc_leak 40
+dio_append 25
 dio_unaligned_hole 8
 ntfs_compressed_enospc_race 25
 ntfs_compressed_short_runlist 5
