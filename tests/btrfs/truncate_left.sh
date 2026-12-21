@@ -1,13 +1,19 @@
 #!/bin/bash
 # truncate_left.sh: a 64 KiB file with its first 8 KiB dirty is truncated to 20000
 # bytes with an allocation failure injected at the 1st, 2nd, ... allocation. If
-# the truncate fails and leaves the new size, extend the file to 64 KiB again,
-# or write one block at 48 KiB, and mount again: the bytes past 20000 must be
-# zeroes (but for that block) and "btrfs check" must find nothing.
+# the truncate fails and leaves the new size, then
+#   extend   extend the file to 64 KiB again,
+#   write    write one block at 48 KiB,
+#   append   write from 20000 to 64 KiB, or
+#   partial  extend the file to 32 KiB, drop the inode from memory, fsync the
+#            file and use a copy of the device taken then, as after a crash,
+# and mount again: the bytes past 20000 must be zeroes (but for what was
+# written) and "btrfs check" must find nothing.
 #
 #   truncate_left.sh SCRATCH_DIR
 #
-# Environment: FROM, the first allocation to fail (default 1).
+# Environment: FROM, the first allocation to fail (default 1); HOW, a
+# comma-separated list of the four ways above (default all).
 #
 # Example:
 #   truncate_left.sh /mnt/t6
@@ -22,7 +28,8 @@ done
 echo 0 > /sys/kernel/debug/fail_page_alloc/min-order
 echo "=== L"
 python3 - "$W" <<'PY'
-import os, subprocess, sys
+import ctypes, os, subprocess, sys
+libc = ctypes.CDLL(None)
 W = sys.argv[1]
 img, m = f"{W}/l.img", f"{W}/mnt"
 OLD, NEW = 65536, 20000
@@ -42,7 +49,7 @@ def clear(nth):
 
 res, hit = {}, {}
 for feat in "no-holes", "^no-holes":
-    for how in "extend", "write":
+    for how in os.environ.get("HOW", "extend,write,append,partial").split(","):
         for n in range(int(os.environ.get("FROM", 1)), 200):
             sh(f"umount {m}; rm -f {img}; truncate -s 1G {img}; mkfs.btrfs -q -f -O {feat} {img}; mount -o loop {img} {m}")
             if not os.path.ismount(m):
@@ -50,6 +57,8 @@ for feat in "no-holes", "^no-holes":
             fd = os.open(f"{m}/f", os.O_RDWR | os.O_CREAT, 0o644)
             os.pwrite(fd, data, 0)
             os.fsync(fd)
+            if how == "partial":
+                os.sync()    # commit, so that a log replay finds the old extent
             os.pwrite(fd, data[:8192], 0)
             nth = os.open("/proc/thread-self/fail-nth", os.O_RDWR)
             err = 0
@@ -76,6 +85,18 @@ for feat in "no-holes", "^no-holes":
                 if size == NEW and how == "extend":
                     os.ftruncate(fd, OLD)
                     want = data[:NEW] + bytes(OLD - NEW)
+                elif size == NEW and how == "append":
+                    os.pwrite(fd, b"\xee" * (OLD - NEW), NEW)
+                    want = data[:NEW] + b"\xee" * (OLD - NEW)
+                elif size == NEW and how == "partial":
+                    os.ftruncate(fd, 32768)
+                    want = data[:NEW] + bytes(32768 - NEW)
+                    # An inode with dirty folios is not dropped. Write them
+                    # back without an fsync, which would log the inode.
+                    libc.sync_file_range(fd, ctypes.c_long(0), ctypes.c_long(0), 7)
+                    os.close(fd)
+                    sh("for i in 1 2 3; do echo 3 > /proc/sys/vm/drop_caches; done")
+                    fd = os.open(f"{m}/f", os.O_RDWR)
                 elif size == NEW:
                     os.pwrite(fd, b"\xee" * 4096, 49152)
                     want = data[:NEW] + bytes(49152 - NEW) + b"\xee" * 4096
@@ -85,7 +106,10 @@ for feat in "no-holes", "^no-holes":
                     os.fsync(fd)
                 os.close(fd)
                 fd = -1
-                sh(f"umount {m}; mount -o loop {img} {m}")
+                if how == "partial":
+                    sh(f"cp --sparse=always {img} {img}.crash; umount {m}; mv {img}.crash {img}; mount -o loop {img} {m}")
+                else:
+                    sh(f"umount {m}; mount -o loop {img} {m}")
                 got = open(f"{m}/f", "rb").read()
                 if got != want:
                     kind += f", BAD {sum(a != b for a, b in zip(got, want))} bytes of old data after a mount"
