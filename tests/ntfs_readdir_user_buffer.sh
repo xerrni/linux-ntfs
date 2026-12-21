@@ -1,0 +1,228 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Guest script (run with run_guest_script.sh): getdents64() into a buffer that
+# is a mapping of a file in the directory being read.
+#
+# ntfs_readdir() copied the names to the user buffer with the mrec_lock of the
+# directory held.  A page fault there takes the mmap_lock and reads the file,
+# which takes the mrec_lock of that file.  fsync() of the file takes the two
+# mrec_locks in the other order, so the two can deadlock.
+#
+# 1. order: one process does both, one after the other; lockdep reports the
+#    cycle when the lock is held over the copy.
+# 2. race: a second process fsyncs the file meanwhile, for $RACE_SECS seconds
+#    (default 5); a reader stuck for 20 seconds is a deadlock.
+# 3. listing: a directory of $FILES files (default 3000, long and short names)
+#    read with buffers of 300 bytes to 256 KiB, read again from positions
+#    returned as d_off, read while the names
+#    that come next are deleted, and while the names returned are.
+# Then ntfsck -n and a dmesg check.  STEPS runs only some of them.
+#
+# Example:
+#   CLUSTERS=4096 tests/run_guest_script.sh BUILD WORK tests/ntfs_readdir_user_buffer.sh
+. "$HARNESS/guest_lib.sh"
+mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
+IMG=/mnt/readdir.img
+cat > /mnt/readdir.py <<'PY'
+import ctypes, mmap, os, struct, sys, time
+mnt, what = sys.argv[1], sys.argv[2]
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+
+
+def getdents(fd, addr, size):
+    n = libc.syscall(217, ctypes.c_int(fd), ctypes.c_void_p(addr), ctypes.c_size_t(size))
+    if n < 0:
+        raise OSError(ctypes.get_errno(), "getdents64")
+    return n
+
+
+def parse(raw):
+    i, out = 0, []
+    while i < len(raw):
+        ino, off, reclen, typ = struct.unpack_from("<QqHB", raw, i)
+        out.append((raw[i + 19:i + reclen].split(b"\0")[0].decode(), off, typ, ino))
+        i += reclen
+    return out
+
+
+def listing(d, size, start=0, hook=None):
+    buf = ctypes.create_string_buffer(size)
+    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    if start:
+        os.lseek(fd, start, os.SEEK_SET)
+    out = []
+    while True:
+        n = getdents(fd, ctypes.addressof(buf), size)
+        if not n:
+            break
+        ents = parse(buf.raw[:n])
+        out += ents
+        if hook:
+            hook(ents)
+    os.close(fd)
+    return out
+
+
+d = f"{mnt}/dir"
+if what in ("order", "race"):
+    os.makedirs(d, exist_ok=True)
+    for i in range(20):
+        open(f"{d}/f{i}", "w").close()
+    fd = os.open(f"{d}/buffer", os.O_RDWR | os.O_CREAT, 0o644)
+    os.pwrite(fd, b"x" * 600, 0)    # resident, its data is read under its mrec_lock
+    os.fsync(fd)
+    pid = 0
+    secs = float(sys.argv[3]) if what == "race" else 0
+    if what == "race":
+        pid = os.fork()
+    end = time.time() + secs
+    if what == "race" and pid == 0:
+        i = 0
+        while time.time() < end:
+            i += 1
+            os.utime(f"{d}/buffer", (i, i))
+            os.pwrite(fd, b"%8d" % i, 592)
+            os.fsync(fd)
+        os._exit(0)
+    n = 0
+    while True:
+        n += 1
+        os.fsync(fd)
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        m = mmap.mmap(fd, 600)
+        addr = ctypes.addressof(ctypes.c_char.from_buffer(m))
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        got = getdents(dfd, addr, 560)
+        names = [e[0] for e in parse(bytes(m[:got]))]
+        os.close(dfd)
+        if names[:2] != [".", ".."] or len(names) < 5:
+            print(f"FAIL: {what}: read {names}")
+            break
+        if time.time() >= end:
+            break
+    os.pwrite(fd, b"y", 0)
+    os.utime(f"{d}/buffer", (1, 1))
+    os.fsync(fd)
+    if pid:
+        os.waitpid(pid, 0)
+    print(f"{what}: {n} rounds")
+    sys.exit()
+
+files, bad = int(sys.argv[3]), 0
+d = f"{mnt}/list"
+os.makedirs(d, exist_ok=True)
+want = {".": 4, "..": 4}
+for i in range(files):
+    name = f"{i:05d}" + "n" * (i * 37 % 200 if i % 5 == 0 else i % 9)
+    if i % 50 == 1:
+        os.mkdir(f"{d}/{name}")
+        want[name] = 4
+    elif i % 50 == 2:
+        os.symlink("target", f"{d}/{name}")
+        want[name] = 10
+    else:
+        open(f"{d}/{name}", "w").close()
+        want[name] = 8
+full = None
+for size in 300, 1000, 4096, 32768, 262144:
+    t = time.time()
+    got = listing(d, size)
+    t = time.time() - t
+    names = [e[0] for e in got]
+    types = {e[0]: e[2] for e in got}
+    if len(names) != len(set(names)) or types != want:
+        print(f"FAIL: buffer {size}: {len(names)} names, {len(set(names))} distinct, {len(want)} expected, "
+              f"{sum(types.get(k) != v for k, v in want.items())} missing or of the wrong type")
+        bad += 1
+    if full is not None and got != full:
+        print(f"FAIL: buffer {size}: entries or positions differ from those of the first run")
+        bad += 1
+    full = full or got
+    print(f"buffer {size}: {t * 1000:.0f} ms")
+for i in range(1, len(full), max(1, len(full) // 40)):
+    for size in 1000, 32768:
+        got = listing(d, size, full[i - 1][1])
+        if got != full[i:]:
+            print(f"FAIL: from position {full[i - 1][1]}, buffer {size}: {len(got)} entries, {len(full) - i} expected")
+            bad += 1
+seen = []
+
+
+def drop(ents):
+    for name, _, typ, _ in ents:
+        seen.append(name)
+        if name[0] != ".":
+            (os.rmdir if typ == 4 else os.unlink)(f"{d}/{name}")
+
+
+# Another process deletes the names that the next read would start with.
+ndel = 0
+
+
+def drop_next(ents):
+    global ndel
+    at = next((i for i, e in enumerate(full) if e[0] == ents[-1][0]), len(full))
+    if ndel < 40:
+        nxt = full[at + 1:at + 1 + ndel % 3 + 1]
+        drop(nxt)
+        ndel += 1
+        gone.update(e[0] for e in nxt)
+
+
+gone = set()
+got = [e[0] for e in listing(d, 1000, hook=drop_next)]
+rest = [e[0] for e in full if e[0] not in gone]
+if got != rest:
+    print(f"FAIL: read {len(got)} names, {len(rest)} expected, with {len(gone)} deleted right before they were read")
+    bad += 1
+for name in gone:
+    del want[name]
+seen = []
+# Delete the names of each buffer before the next one is read.
+listing(d, 1000, hook=drop)
+if sorted(seen) != sorted(want):
+    print(f"FAIL: read {len(seen)} names while deleting them, {len(want)} expected")
+    bad += 1
+left = len(os.listdir(d))
+if left:
+    print(f"FAIL: {left} names left after deleting them all")
+    bad += 1
+print(f"listing: {bad} bad")
+PY
+for cs in $CLUSTERS; do
+	tag="readdir user buffer c$cs"
+	mark "$tag"
+	rm -f $IMG; truncate -s 256M $IMG
+	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
+	mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount"; continue; }
+	stuck=
+	for step in ${STEPS:-order race listing}; do
+		case $step in
+		race) arg=${RACE_SECS:-5} ;;
+		*) arg=${FILES:-3000} ;;
+		esac
+		python3 /mnt/readdir.py "$M" "$step" "$arg" > /mnt/readdir.out 2>&1 &
+		pid=$!
+		for _ in $(seq 600); do
+			kill -0 $pid 2>/dev/null || break
+			sleep 0.1
+		done
+		cat /mnt/readdir.out
+		if kill -0 $pid 2>/dev/null; then
+			fail "$tag $step: stuck"
+			head -20 /proc/$pid/stack
+			stuck=1
+			break
+		fi
+		if grep -qE 'FAIL|Error' /mnt/readdir.out; then
+			fail "$tag $step"
+		else
+			echo "PASS: $tag $step"
+		fi
+	done
+	[ -z "$stuck" ] || break
+	umount "$M"
+	run_ntfsck $IMG "readdir-user-buffer-c$cs"
+done
+dmesg_check
+echo "### done"
