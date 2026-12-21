@@ -1,4 +1,4 @@
-From 4a269a7804b532d605b0ae01fdf853b21009249b Mon Sep 17 00:00:00 2001
+From a0e838056da8cc195f777081f89fc0ade1ea2b51 Mon Sep 17 00:00:00 2001
 From: Ernest Borowski <ernest.borowski.git@proton.me>
 Date: Wed, 2 Dec 2026 10:11:41 +0100
 Subject: [PATCH 1/4] btrfs: test that a direct IO rewrite does not keep old
@@ -21,18 +21,18 @@ This exercises a regression fixed by the following kernel patch:
 
 Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
 ---
- tests/btrfs/366     | 116 ++++++++++++++++++++++++++++++++++++++++++++
+ tests/btrfs/366     | 119 ++++++++++++++++++++++++++++++++++++++++++++
  tests/btrfs/366.out |   9 ++++
- 2 files changed, 125 insertions(+)
+ 2 files changed, 128 insertions(+)
  create mode 100755 tests/btrfs/366
  create mode 100644 tests/btrfs/366.out
 
 diff --git a/tests/btrfs/366 b/tests/btrfs/366
 new file mode 100755
-index 00000000..2ed3a2dc
+index 00000000..54c78252
 --- /dev/null
 +++ b/tests/btrfs/366
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,119 @@
 +#! /bin/bash
 +# SPDX-License-Identifier: GPL-2.0
 +# Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
@@ -101,8 +101,11 @@ index 00000000..2ed3a2dc
 +# all of it and no blocks that an earlier dump-tree left in the page cache
 +# of the block device.
 +_scratch_unmount
-+echo "Extent items after the random writes: $(count_file_extent_items "$ino")" \
-+	>> "$seqres.full"
++nr_extents=$(count_file_extent_items "$ino")
++echo "Extent items after the random writes: $nr_extents" >> "$seqres.full"
++max_extents=$((size / (1024 * 1024)))
++[ "$nr_extents" -gt "$max_extents" ] || \
++	echo "file has only $nr_extents extent items after the random writes"
 +_scratch_mount
 +
 +# Rewrite the whole file sequentially with 1M direct writes. Each write must
@@ -113,9 +116,8 @@ index 00000000..2ed3a2dc
 +nr_extents=$(count_file_extent_items "$ino")
 +_scratch_mount
 +echo "Extent items after the rewrite: $nr_extents" >> "$seqres.full"
-+max_extents=$((size / (1024 * 1024)))
-+if [ "$nr_extents" -gt "$max_extents" ]; then
-+	echo "file has $nr_extents extent items after the rewrite, expected at most $max_extents"
++if [ "$nr_extents" -lt 1 ] || [ "$nr_extents" -gt "$max_extents" ]; then
++	echo "file has $nr_extents extent items after the rewrite, expected 1 to $max_extents"
 +fi
 +
 +# A file with a 1M regular extent followed by a 1M preallocated extent.
@@ -127,6 +129,7 @@ index 00000000..2ed3a2dc
 +_scratch_cycle_mount
 +prealloc_bytenr=$(_btrfs_get_file_extent_item_bytenr "$SCRATCH_MNT/bar" 1048576)
 +echo "Preallocated extent at disk bytenr $prealloc_bytenr" >> "$seqres.full"
++[ -n "$prealloc_bytenr" ] || _fail "no file extent item at 1M"
 +
 +# One direct write over both extents. It must COW the regular extent and
 +# write into the preallocated one, not allocate new space for it.
