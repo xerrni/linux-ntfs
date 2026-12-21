@@ -109,6 +109,7 @@ its usage with `--help`.
 | Test | Checks |
 |---|---|
 | aio_dio_partial | an O_DIRECT write into reserved clusters that fails part way (source unmapped), asynchronous and synchronous, leaves no old disk contents readable |
+| dio_unaligned_hole | an O_DIRECT write that is not aligned to the logical block size fails with EINVAL and changes nothing, in allocated clusters, a hole and past the end of the file |
 | delalloc_accounting | free space reported by statfs() while delayed allocations are pending, after truncate, unlink and remount |
 | delalloc_alloc_failure | a cluster allocation that fails with ENOMEM keeps other files' delalloc reservations |
 | delalloc_leak_edges | a failed write releases its reservation also when iomap hands a clean cluster at EOF over in two parts (1 KiB and 2 KiB clusters) and when its rollback drops a zeroed cluster below a KEEP_SIZE preallocation |

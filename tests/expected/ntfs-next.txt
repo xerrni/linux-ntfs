@@ -71,6 +71,7 @@ truncate_shrink_failure pass
 # eof_folio_race: a store through a writable mapping, made once a write,
 # truncate up, fallocate() or the stream ioctl grew the file, is lost; the
 # two "ntfs: zero the old end-of-file folio before ..." patches fix it.
+dio_unaligned_hole fail
 eof_folio_race pass
 ntfs_falloc_zero_failure fail
 ntfs_punch_hole_errors fail

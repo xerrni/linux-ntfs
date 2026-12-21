@@ -26,6 +26,7 @@ sparse_cu_read 12
 delalloc_accounting 11
 delalloc_leak_edges 10
 aio_dio_partial 8
+dio_unaligned_hole 8
 ntfs_compressed_write_errors 8
 delalloc_st_blocks 7
 delalloc_edge_zero_abort 4
