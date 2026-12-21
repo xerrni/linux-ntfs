@@ -150,6 +150,9 @@ its usage with `--help`.
 | slab_cache_names | slab cache names stay unique with both NTFS drivers loaded |
 | fsx_parallel | xfstests' fsx, 4 instances of 40000 operations in parallel on each cluster size, then ntfsck |
 | fstests_batch | the fstests in fstests/patches (generic/816 to 818) with FSTYP=ntfs, one section per cluster size 512, 4096 and 65536; one PASS or FAIL line per test and section, results in fstests-results/ |
+| fstests_iomap | fstests on XFS and ext4 (ext4 mounted with buffered_iomap), 1k and 4k blocks, for the iomap buffered write path; not run by default, only when named (an hour or more per two sections; FSTESTS_SECTIONS picks sections) |
+| fstests_btrfs | fstests on btrfs with 16K and 64K nodes for the truncate, setattr and qgroup patches: the qgroup and setuid tests and those of fstests/patches; not run by default, only when named |
+| btrfs_truncate | btrfs truncates that fail at the qgroup limit or with an injected allocation failure keep the file's size and data or truncate it (tests/btrfs/); not run by default, only when named |
 | ntfs3_extent_records, ntfs3_readdir_large | fs/ntfs3: attribute lists and extents, large directories (need fs/ntfs3 built as configured by build_kernel.sh) |
 
 The suites run by `tests/run_kernel_tests.sh` need a kernel with the fs/ntfs

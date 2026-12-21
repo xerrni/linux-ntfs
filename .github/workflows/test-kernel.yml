@@ -9,7 +9,10 @@
 # shard) boot that build and each run the part of the tests that
 # tests/shard.py gives it. The run's summary page shows the base commit, the
 # patches applied and one result line per test; the logs are artifacts. In a
-# fork, enable Actions on its Actions tab first.
+# fork, enable Actions on its Actions tab first. Three tests are not for ntfs
+# and run only when named, e.g. -f tests=fstests_btrfs: fstests_iomap (fstests
+# on XFS and ext4, best with -f flavour=fast -f shards=8), fstests_btrfs and
+# btrfs_truncate.
 name: test-kernel
 run-name: "test-kernel: ${{ inputs.ref }}${{ inputs.patches != '' && ' + ' || '' }}${{ inputs.patches }} (${{ inputs.tests || 'all tests' }})"
 
@@ -122,6 +125,9 @@ jobs:
           FLAVOUR: ${{ inputs.flavour }}
           DISTRO: ${{ matrix.distro }}
           SHARD: ${{ matrix.shard }}/${{ inputs.shards }}
+          # these tests: loop devices of 2 and 3 GiB on the guest's tmpfs
+          MEM: ${{ (contains(inputs.tests, 'fstests_iomap') || contains(inputs.tests, 'btrfs')) && '8G' || '' }}
+          TIMEOUT: ${{ (contains(inputs.tests, 'fstests_iomap') || contains(inputs.tests, 'btrfs')) && '7200' || '' }}
         run: |
           export NTFSCK="$RUNNER_TEMP/ntfsprogs-plus-root/sbin/ntfsck"
           export NTFSINFO="$RUNNER_TEMP/ntfsprogs-plus-root/bin/ntfsinfo"
@@ -161,7 +167,7 @@ jobs:
             repro-out/*.log
             repro-out/*/*.log
             repro-out/*/run.out
-            repro-out/*/check.out
+            repro-out/*/check*.out
             repro-out/*/fstests-results/
           if-no-files-found: ignore
 

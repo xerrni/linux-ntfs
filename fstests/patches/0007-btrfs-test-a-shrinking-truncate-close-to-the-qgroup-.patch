@@ -1,0 +1,110 @@
+From 913c9854ba6dd533fce4eabd7bfcf9e03e689090 Mon Sep 17 00:00:00 2001
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+Date: Sun, 6 Dec 2026 16:31:40 +0100
+Subject: [PATCH] btrfs: test a shrinking truncate close to the qgroup limit
+
+If a shrinking truncate fails with EDQUOT after the ordered extent of
+the dirty block at the new EOF has lowered disk_i_size, file extent
+items past the new EOF stay in place. A later write past EOF then makes
+btrfs check report "nbytes wrong". The test truncates one file per
+block of qgroup headroom, from 0 to 192 KiB, writes past the new EOF,
+and lets the fsck at the end check the byte counts.
+
+This exercises a bug fixed by the following kernel patch:
+
+  btrfs: do not enforce qgroup limits on truncate transactions
+
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ tests/btrfs/368     | 72 +++++++++++++++++++++++++++++++++++++++++++++
+ tests/btrfs/368.out |  2 ++
+ 2 files changed, 74 insertions(+)
+ create mode 100755 tests/btrfs/368
+ create mode 100644 tests/btrfs/368.out
+
+diff --git a/tests/btrfs/368 b/tests/btrfs/368
+new file mode 100755
+index 00000000..7d7d9917
+--- /dev/null
++++ b/tests/btrfs/368
+@@ -0,0 +1,72 @@
++#! /bin/bash
++# SPDX-License-Identifier: GPL-2.0
++# Copyright (c) 2026 Ernest Borowski.  All Rights Reserved.
++#
++# FS QA Test 368
++#
++# Test that a shrinking truncate close to the qgroup limit keeps the number
++# of bytes used by the file right. The truncate used to fail with EDQUOT
++# after the ordered extent of the dirty block at the new EOF had lowered
++# disk_i_size to the new size, which left the file extent items past the
++# new EOF in place. A later write past EOF then added its length to the
++# inode's byte count without subtracting the extents it replaced, and
++# "btrfs check" reported "nbytes wrong".
++#
++. ./common/preamble
++_begin_fstest auto quick qgroup limit
++
++_require_scratch
++_require_qgroup_rescan
++# A nodatacow write reuses the leftover extents, so the count stays right.
++_require_btrfs_no_nodatacow
++
++_fixed_by_kernel_commit xxxxxxxxxxxx \
++	"btrfs: do not enforce qgroup limits on truncate transactions"
++
++_scratch_mkfs >> "$seqres.full" 2>&1 || _fail "mkfs failed"
++_scratch_mount
++blksz=$(_get_block_size "$SCRATCH_MNT")
++$BTRFS_UTIL_PROG quota enable "$SCRATCH_MNT" >> "$seqres.full"
++_qgroup_rescan "$SCRATCH_MNT" >> "$seqres.full"
++
++old_size=$((64 * blksz))
++# Inside a block, so that the truncate writes that block back first.
++new_size=$((24 * blksz + 2160))
++max_headroom=196608
++# Every file keeps its old blocks plus the 1M written past its new EOF.
++nr_files=$((max_headroom / blksz + 1))
++_require_fs_space "$SCRATCH_MNT" \
++	$((nr_files * (old_size + blksz + 1048576) / 1024 + 65536))
++
++# The truncate fails only when the qgroup headroom fits the write of the
++# block at the new EOF but not the truncate's transaction, a window that
++# depends on the node size: try every headroom up to 192 KiB in steps of a
++# block, each on its own file.
++for ((headroom = 0; headroom <= max_headroom; headroom += blksz)); do
++	f=$SCRATCH_MNT/file.$headroom
++	$XFS_IO_PROG -f -c "pwrite -S 0xcd 0 $old_size" "$f" >> "$seqres.full"
++	# Qgroup numbers are only updated when the transaction commits.
++	_scratch_sync
++	# shellcheck disable=SC2016 # $1 and $2 are awk fields
++	rfer=$($BTRFS_UTIL_PROG qgroup show --raw "$SCRATCH_MNT" |
++		$AWK_PROG '$1 == "0/5" { print $2 }')
++	$BTRFS_UTIL_PROG qgroup limit $((rfer + headroom)) 0/5 "$SCRATCH_MNT"
++	# Errors are expected here: either step can hit the limit.
++	{
++		# One write call: with several, a later one can hit the limit and
++		# write the block back before the truncate.
++		$XFS_IO_PROG -c "pwrite -b $blksz -S 0xef $((new_size / blksz * blksz)) $blksz" "$f"
++		$XFS_IO_PROG -c "truncate $new_size" "$f"
++	} >> "$seqres.full" 2>&1
++	echo "headroom $headroom: size $(stat -c %s "$f")" >> "$seqres.full"
++	$BTRFS_UTIL_PROG qgroup limit none 0/5 "$SCRATCH_MNT"
++	# A write past the new EOF, over the old extents if they are still
++	# there.
++	size=$(stat -c %s "$f")
++	$XFS_IO_PROG -c "pwrite -S 0x11 $(((size + blksz - 1) / blksz * blksz)) 1M" \
++		"$f" >> "$seqres.full"
++done
++
++# The fsck at the end of the test checks the files' byte counts.
++echo "Silence is golden"
++_exit 0
+diff --git a/tests/btrfs/368.out b/tests/btrfs/368.out
+new file mode 100644
+index 00000000..57f74658
+--- /dev/null
++++ b/tests/btrfs/368.out
+@@ -0,0 +1,2 @@
++QA output created by 368
++Silence is golden
