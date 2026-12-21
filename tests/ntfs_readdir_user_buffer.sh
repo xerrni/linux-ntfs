@@ -189,13 +189,13 @@ if left:
     bad += 1
 print(f"listing: {bad} bad")
 PY
+stuck=
 for cs in $CLUSTERS; do
 	tag="readdir user buffer c$cs"
 	mark "$tag"
 	rm -f $IMG; truncate -s 256M $IMG
 	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
 	mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount"; continue; }
-	stuck=
 	for step in ${STEPS:-order race listing}; do
 		case $step in
 		race) arg=${RACE_SECS:-5} ;;
@@ -226,3 +226,8 @@ for cs in $CLUSTERS; do
 done
 dmesg_check
 echo "### done"
+if [ -n "$stuck" ]; then
+	# The hung tasks would keep the VM from powering off until its timeout.
+	sleep 2
+	echo b > /proc/sysrq-trigger
+fi
