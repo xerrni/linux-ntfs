@@ -4,7 +4,9 @@
 # the truncate fails and leaves the new size, then
 #   extend   extend the file to 64 KiB again,
 #   write    write one block at 48 KiB,
-#   append   write from 20000 to 64 KiB, or
+#   append   write from 20000 to 64 KiB,
+#   evict    drop the inode from memory, and then append like that,
+#   falloc   fallocate() the first 64 KiB, or
 #   partial  extend the file to 32 KiB, drop the inode from memory, fsync the
 #            file and use a copy of the device taken then, as after a crash,
 # and mount again: the bytes past 20000 must be zeroes (but for what was
@@ -13,7 +15,7 @@
 #   truncate_left.sh SCRATCH_DIR
 #
 # Environment: FROM, the first allocation to fail (default 1); HOW, a
-# comma-separated list of the four ways above (default all).
+# comma-separated list of the six ways above (default all).
 #
 # Example:
 #   truncate_left.sh /mnt/t6
@@ -49,7 +51,7 @@ def clear(nth):
 
 res, hit = {}, {}
 for feat in "no-holes", "^no-holes":
-    for how in os.environ.get("HOW", "extend,write,append,partial").split(","):
+    for how in os.environ.get("HOW", "extend,write,append,evict,falloc,partial").split(","):
         for n in range(int(os.environ.get("FROM", 1)), 200):
             sh(f"umount {m}; rm -f {img}; truncate -s 1G {img}; mkfs.btrfs -q -f -O {feat} {img}; mount -o loop {img} {m}")
             if not os.path.ismount(m):
@@ -85,7 +87,16 @@ for feat in "no-holes", "^no-holes":
                 if size == NEW and how == "extend":
                     os.ftruncate(fd, OLD)
                     want = data[:NEW] + bytes(OLD - NEW)
-                elif size == NEW and how == "append":
+                elif size == NEW and how == "falloc":
+                    os.posix_fallocate(fd, 0, OLD)
+                    want = data[:NEW] + bytes(OLD - NEW)
+                elif size == NEW and how in ("append", "evict"):
+                    if how == "evict":
+                        libc.sync_file_range(fd, ctypes.c_long(0), ctypes.c_long(0), 7)
+                        os.close(fd)
+                        os.sync()
+                        sh("for i in 1 2 3; do echo 3 > /proc/sys/vm/drop_caches; done")
+                        fd = os.open(f"{m}/f", os.O_RDWR)
                     os.pwrite(fd, b"\xee" * (OLD - NEW), NEW)
                     want = data[:NEW] + b"\xee" * (OLD - NEW)
                 elif size == NEW and how == "partial":
