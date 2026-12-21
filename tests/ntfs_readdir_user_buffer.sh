@@ -13,8 +13,10 @@
 #    (default 5); a reader stuck for 20 seconds is a deadlock.
 # 3. listing: a directory of $FILES files (default 3000, long and short names)
 #    read with buffers of 300 bytes to 256 KiB, read again from positions
-#    returned as d_off, read while the names
-#    that come next are deleted, and while the names returned are.
+#    returned as d_off, read with one call, read while the names that come next
+#    are deleted, and while the names returned are.
+# 4. hidden: a directory where most files are hidden, mounted with nohidden,
+#    lists only the others, however large the buffer is.
 # Then ntfsck -n and a dmesg check.  STEPS runs only some of them.
 #
 # Example:
@@ -109,6 +111,24 @@ if what in ("order", "race"):
     sys.exit()
 
 files, bad = int(sys.argv[3]), 0
+if what in ("hide", "hidden"):
+    d = f"{mnt}/hidden"
+    # hide_dot_files hides the names with a leading dot, "!" sorts before them.
+    shown = [f"!{i}" for i in range(20)] + [f"a{i}" for i in range(200)]
+    if what == "hide":
+        os.mkdir(d)
+        for n in shown + [f".{i:05d}" for i in range(files)]:
+            open(f"{d}/{n}", "w").close()
+        sys.exit()
+    first = None
+    for size in 1000, 32768, 1 << 21:
+        got = listing(d, size)
+        if sorted(e[0] for e in got) != sorted([".", "..", *shown]) or got != (first or got):
+            print(f"FAIL: buffer {size}: {len(got)} names, {len(shown) + 2} expected, or other positions")
+            bad += 1
+        first = first or got
+    print(f"hidden: {bad} bad")
+    sys.exit()
 d = f"{mnt}/list"
 os.makedirs(d, exist_ok=True)
 want = {".": 4, "..": 4}
@@ -139,6 +159,16 @@ for size in 300, 1000, 4096, 32768, 262144:
         bad += 1
     full = full or got
     print(f"buffer {size}: {t * 1000:.0f} ms")
+# In-kernel callers such as ksmbd call iterate_dir() once and expect it to go on
+# until they stop it, so one call has to fill a buffer of any size.
+size = 1 << 21
+buf = ctypes.create_string_buffer(size)
+fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+got = parse(buf.raw[:getdents(fd, ctypes.addressof(buf), size)])
+if got != full:
+    print(f"FAIL: one call with a large buffer: {len(got)} entries, {len(full)} expected")
+    bad += 1
+os.close(fd)
 for i in range(1, len(full), max(1, len(full) // 40)):
     for size in 1000, 32768:
         got = listing(d, size, full[i - 1][1])
@@ -197,6 +227,7 @@ for cs in $CLUSTERS; do
 	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
 	mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount"; continue; }
 	for step in ${STEPS:-order race listing}; do
+		[ "$step" != hidden ] || continue
 		case $step in
 		race) arg=${RACE_SECS:-5} ;;
 		*) arg=${FILES:-3000} ;;
@@ -222,6 +253,20 @@ for cs in $CLUSTERS; do
 	done
 	[ -z "$stuck" ] || break
 	umount "$M"
+	if [[ " ${STEPS:-hidden} " == *" hidden "* ]]; then
+		mount -i -t ntfs -o loop,hide_dot_files $IMG "$M" &&
+			python3 /mnt/readdir.py "$M" hide "${FILES:-3000}" && umount "$M" &&
+			mount -i -t ntfs -o loop,nohidden $IMG "$M" &&
+			python3 /mnt/readdir.py "$M" hidden "${FILES:-3000}" > /mnt/readdir.out 2>&1
+		rc=$?
+		cat /mnt/readdir.out
+		if [ $rc != 0 ] || grep -qE 'FAIL|Error' /mnt/readdir.out; then
+			fail "$tag hidden"
+		else
+			echo "PASS: $tag hidden"
+		fi
+		umount "$M"
+	fi
 	run_ntfsck $IMG "readdir-user-buffer-c$cs"
 done
 dmesg_check
