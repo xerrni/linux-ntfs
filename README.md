@@ -147,6 +147,8 @@ its usage with `--help`.
 | stale_wb_race | writeback does not write through a mapping cached before collapse/insert range, punch hole or truncate |
 | writeback_fragmented_cost | fsync time of a dirty file, contiguous versus 4000 extents (measurement, not pass/fail; not run by default) |
 | ntfs_compressed_* | compressed files and directories: fragmented free space, directory operations, stage-by-stage cross-checks with ntfs-3g and ntfs3, reservations and error paths |
+| ntfs_compressed_short_runlist | writes to a compressed file on a damaged volume, whose mapping pairs end after the first cluster of a block, fail with EIO or read back right |
+| ntfs_compressed_enospc_race | of four compressed writes that compete for the last 40 free clusters, the two that fit always succeed |
 | sparse_cu_* | sparse files with unusual compression unit values, including crafted images |
 | slab_cache_names | slab cache names stay unique with both NTFS drivers loaded |
 | fsx_parallel | xfstests' fsx, 4 instances of 40000 operations in parallel on each cluster size, then ntfsck |
