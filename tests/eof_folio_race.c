@@ -20,7 +20,9 @@
  *   direct    an O_DIRECT pwrite() of 1024 bytes at the old end of file, for
  *             which LAYOUT is ignored: OLD 1024, JUNK 1500, GAP 100. JUNK is
  *             in the range of the write and must be 'W' afterwards, also when
- *             the page is read from disk again.
+ *             the page is read from disk again. A private mapping of the page
+ *             has a change below and one past the old end of file, and must
+ *             keep both.
  * MODE says which mapping the second store goes through:
  *   twomap    B: the store faults into ->page_mkwrite()
  *   onemap    A: its PTE is writable unless the kernel write-protected it
@@ -171,7 +173,7 @@ int main(int argc, char **argv)
 	pin(0);
 	pthread_create(&t, NULL, storer, NULL);
 	while (time(NULL) < stop) {
-		char *a, *b;
+		char *a, *b, *priv = NULL;
 
 		unlink(path);
 		if (stream) {
@@ -194,6 +196,13 @@ int main(int argc, char **argv)
 			return perror("mmap"), 2;
 		a[JUNK] = (char)0xee;
 		(void)*(volatile char *)b;
+		if (direct) {
+			priv = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+			if (priv == MAP_FAILED)
+				return perror("mmap private"), 2;
+			priv[200] = 'P';
+			priv[JUNK] = 'P';
+		}
 		store_map = twomap ? b : a;
 		atomic_store(&round_go, rounds + 1);
 		while (atomic_load(&ready) != rounds + 1)
@@ -215,7 +224,8 @@ int main(int argc, char **argv)
 			if (pread(fd, &c, 1, GAP) != 1 || pread(fd, &j, 1, JUNK) != 1)
 				return perror("pread again"), 2;
 			stale += j != 'W';
-			lost += c != 'S';
+			lost += c != 'S' || priv[200] != 'P' || priv[JUNK] != 'P';
+			munmap(priv, 4096);
 		}
 		close(fd);
 		if (bfd >= 0)

@@ -20,6 +20,10 @@
 #          every compression block must hold its new data if the write
 #          succeeded and its old or new data if it failed; also after a
 #          remount.
+#   gap    An append that stays in the compression block fails the same way.
+#          Then one byte is written 128 KiB further on: the bytes between the
+#          size that was reached and that byte must read as zeroes, not as the
+#          data of the failed append.
 # Needs the "debug" flavour of build_kernel.sh (fault injection).  Cluster
 # sizes: $COMP_CLUSTERS (default "512 4096"; compression needs <= 4 KiB).
 . "$HARNESS/guest_lib.sh"
@@ -167,6 +171,59 @@ PY
 	fi
 	umount "$M"
 	run_ntfsck $IMG "cw-fault-c$cs"
+
+	tag="compressed gap after an error c$cs"
+	mark "$tag"
+	rm -f $IMG; truncate -s 64M $IMG
+	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
+	mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount"; continue; }
+	python3 - "$M" > "$W"/cw-gap.txt <<'PY'
+import os, sys
+m = sys.argv[1]
+NTH = os.open("/proc/thread-self/fail-nth", os.O_RDWR)
+bad = failed = 0
+for n in range(1, 1000):
+    p = f"{m}/g"
+    fd = os.open(p, os.O_RDWR | os.O_CREAT | os.O_EXCL)
+    os.setxattr(p, "system.ntfs_attrib_be", b"\0\0\x08\0")
+    os.pwrite(fd, b"a" * 5000, 0)       # too large for the MFT record
+    os.fsync(fd)
+    os.pwrite(NTH, str(n).encode(), 0)
+    try:
+        r = os.pwrite(fd, b"b" * 1000, 5000)
+    except OSError as e:
+        r = -e.errno
+    try:
+        left = int(os.pread(NTH, 32, 0).strip() or 0)
+    except OSError:
+        left = 1
+    os.pwrite(NTH, b"0", 0)
+    failed += r < 0
+    os.pwrite(fd, b"c", 5000 + (128 << 10))
+    os.fsync(fd)
+    with open("/proc/sys/vm/drop_caches", "w") as f:
+        f.write("3")
+    got = os.pread(fd, 1 << 20, 0)
+    want = b"a" * 5000 + b"b" * max(r, 0)
+    want = want.ljust(5000 + (128 << 10), b"\0") + b"c"
+    if got != want:
+        bad += 1
+        print("BAD", n, "append returned", r, "wrong bytes",
+              sum(x != y for x, y in zip(got, want)), "size", len(got))
+    os.close(fd)
+    os.unlink(p)
+    if left:
+        break
+print("END", n - 1, "sites", failed, "failed", bad, "bad")
+PY
+	head -20 "$W"/cw-gap.txt
+	if ! grep -q "^END" "$W"/cw-gap.txt || grep -q "^BAD" "$W"/cw-gap.txt; then
+		fail "$tag"
+	else
+		echo "PASS: $tag"
+	fi
+	umount "$M"
+	run_ntfsck $IMG "cw-gap-c$cs"
 done
 rm -f $IMG "$W"/cw-expect
 dmesg_check

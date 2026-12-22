@@ -5,7 +5,8 @@
 # file.  So must one with a second buffer that is not aligned, and one with
 # RWF_NOWAIT.  An aligned write with RWF_NOWAIT into a hole must fail with
 # EAGAIN and leave the times alone.  An aligned one without it must store its
-# data.  For each of
+# data.  A file that is still in its MFT record may take an unaligned one, but
+# not fail with a part of it written.  For each of
 # $CLUSTERS: a fresh 64 MiB volume, ntfsck -n; a dmesg check at the end.
 #
 # Example:
@@ -22,7 +23,7 @@ bad = 0
 
 
 def write(name, off, length, want, flags=0, bufs=None):
-    """One direct write; want is 0 or an errno."""
+    """One direct write; want is 0 or an errno, or None if both are fine."""
     global bad
     before = open(path, "rb").read()
     mtime = os.stat(path).st_mtime_ns
@@ -36,6 +37,8 @@ def write(name, off, length, want, flags=0, bufs=None):
     except OSError as e:
         err = e.errno
     os.close(fd)
+    if want is None:
+        want = 0 if not err else errno.EINVAL
     after = open(path, "rb").read()
     expect = before
     if not want:
@@ -63,6 +66,14 @@ write("half allocated, aligned, NOWAIT", MIB - 65536, 131072, errno.EAGAIN, os.R
 write("allocated, aligned", 0, 65536, 0)
 write("hole, aligned", 2 * MIB, 65536, 0)
 write("end of file, aligned", 4 * MIB, 65536, 0)
+with open(path, "wb") as f:             # a file in its MFT record
+    f.write(b"\x55" * 100)
+    os.fsync(f.fileno())
+for off, length in (0, 5000), (100, 4096), (0, 4096):
+    write(f"resident file, {length} bytes at {off}", off, length, None)
+    with open(path, "wb") as f:
+        f.write(b"\x55" * 100)
+        os.fsync(f.fileno())
 print(f"checked: {bad} bad")
 sys.exit(bad > 0)
 PY
