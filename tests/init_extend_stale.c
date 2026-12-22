@@ -21,7 +21,10 @@
  * bytes before OFFSET, in a hole. It gets a mapping for the hole first, and
  * the cluster at OFFSET is a later part of the same write.
  *
- * Usage: init_extend_stale FILE OFFSET CLUSTER_SIZE [SYNCED [BEFORE]]
+ * With DIRECT, the file is extended over the cluster first, and the second write
+ * is an O_DIRECT one. It meets the hole and goes on through the page cache.
+ *
+ * Usage: init_extend_stale FILE OFFSET CLUSTER_SIZE [SYNCED [BEFORE [DIRECT]]]
  * OFFSET must be page and cluster aligned. Exit status 0 when nothing of
  * the old data shows and the file reads back right, 1 when it shows or the
  * data is wrong, 2 on a setup error. Needs root (userfaultfd for
@@ -113,13 +116,14 @@ int main(int argc, char **argv)
 	unsigned char *buf, *fill, *file, first[BLOCK];
 	size_t cs, len, i, start, synced, before, srclen, stale = 0, bad;
 	off_t pos;
-	int fd, uffd, status, dc, tries;
+	int fd, wfd, uffd, status, dc, tries, direct;
 	pid_t pid;
 
-	if (argc < 4 || argc > 6)
+	if (argc < 4 || argc > 7)
 		return 2;
 	synced = argc > 4 ? atoll(argv[4]) : 0;
 	before = argc > 5 ? atoll(argv[5]) : 0;
+	direct = argc > 6 && atoi(argv[6]);
 	start = synced ? synced : BLOCK;	/* old data can follow here */
 	pos = atoll(argv[2]);
 	cs = atoll(argv[3]);
@@ -136,6 +140,14 @@ int main(int argc, char **argv)
 			die("first pwrite");
 	if (synced && fsync(fd))
 		die("fsync the first write");
+	wfd = fd;
+	if (direct) {
+		if (ftruncate(fd, pos + cs) || fsync(fd))
+			die("extend");
+		wfd = open(argv[1], O_WRONLY | O_DIRECT);
+		if (wfd < 0)
+			die("open O_DIRECT");
+	}
 
 	/* the source of the second write faults through userfaultfd */
 	buf = mmap(NULL, srclen, PROT_READ | PROT_WRITE,
@@ -156,8 +168,13 @@ int main(int argc, char **argv)
 	if (ioctl(uffd, UFFDIO_REGISTER, &reg))
 		die("UFFDIO_REGISTER");
 
-	struct child_args args = { fd, buf, before + cs - synced,
+	struct child_args args = { wfd, buf, before + cs - synced,
 				     pos + synced - before };
+
+	if (direct) {
+		args.len = before + cs;
+		args.pos = pos - before;
+	}
 	size_t stack_size = 1 << 20;
 	char *stack = mmap(NULL, stack_size, PROT_READ | PROT_WRITE,
 			   MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);

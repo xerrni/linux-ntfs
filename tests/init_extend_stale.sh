@@ -9,7 +9,8 @@
 # With clusters larger than a page, also append to a cluster whose first page
 # was written and synced: the cluster is allocated, and its other pages must not
 # show old data either.  With "hole before", the write starts in a hole and the
-# cluster is a later part of it.
+# cluster is a later part of it.  With "direct", that write uses O_DIRECT, meets
+# the hole, and goes on through the page cache.
 # For each of $CLUSTERS, 1024 and 2048: init_extend_stale (C, built by make -C tests),
 # then ntfsck -n. 512-byte clusters have no clean block to expose.
 # shellcheck disable=SC1091 # guest_lib.sh is in $HARNESS, set at run time
@@ -32,6 +33,7 @@ for cs in $(printf '%s\n' $CLUSTERS 1024 2048 | sort -nu); do
 	unit=$((cs > 4096 ? cs : 4096))
 	if "$BIN" "$M/f" $((4 * unit)) "$cs"; then echo "PASS: $tag"; else fail "$tag"; fi
 	if "$BIN" "$M/h" $((4 * unit)) "$cs" 0 $unit; then echo "PASS: $tag hole before"; else fail "$tag hole before"; fi
+	if "$BIN" "$M/d" $((4 * unit)) "$cs" 512 $unit 1; then echo "PASS: $tag direct"; else fail "$tag direct"; fi
 	if [ "$cs" -gt 4096 ]; then
 		if "$BIN" "$M/g" $((4 * unit)) "$cs" 4096; then echo "PASS: $tag synced"; else fail "$tag synced"; fi
 	fi
