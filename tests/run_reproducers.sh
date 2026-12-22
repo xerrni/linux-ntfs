@@ -30,15 +30,18 @@ if [ $# = 0 ]; then
 	# finish at about the same time
 	slow=(ntfs_compressed_stages.sh sparse_cu_crafted.sh hole_fill_stale.sh
 		sparse_cu_rw.sh stale_wb_race.sh)
+	# Every other test runs too, so that a new one is not forgotten, except
+	# the scripts that are no tests, the ones that only measure, and these:
+	# short_copy_wb_drop needs a debug patch, ntfs3_* test another driver,
+	# btrfs_truncate and fstests_* other file systems.
+	not_run=" guest_lib.sh run_guest_script.sh run_kernel_tests.sh run_reproducers.sh \
+		bench_delalloc.sh writeback_alloc_time.sh writeback_fragmented_cost.sh \
+		short_copy_wb_drop.sh ntfs3_extent_records.sh ntfs3_readdir_large.sh \
+		btrfs_truncate.sh fstests_btrfs.sh fstests_iomap.sh "
 	others=()
-	for p in "$here"/{delalloc_*,short_copy_stale,short_write_size,slab_cache_names}.sh \
-		"$here"/{sparse_cu_*,fstests_batch,ntfs_compressed_*,fsx_parallel}.sh \
-		"$here"/{killed_short_write,killed_short_write_wb,killed_write_mmap,keep_size_short_write}.sh \
-		"$here"/{stale_write_mapping,init_extend_stale,aio_dio_partial,dio_unaligned_hole,mkwrite_past_init,mmap_eof_extend}.sh \
-		"$here"/{mmap_store_after_extend,delalloc_reserve_race,eof_folio_race}.sh \
-		"$here"/{readahead_past_runlist,truncate_shrink_failure,ntfs_punch_hole_errors,ntfs_falloc_zero_failure,attr_st_blocks,ntfs_readdir_user_buffer}.sh; do
+	for p in "$here"/*.sh; do
 		s=${p##*/}
-		[ -e "$p" ] || continue
+		[[ $not_run != *[[:space:]]"$s"[[:space:]]* ]] || continue
 		case " ${slow[*]} " in *" $s "*) ;; *) others+=("$s");; esac
 	done
 	mapfile -t others < <(printf '%s\n' "${others[@]}" | sort -u)
