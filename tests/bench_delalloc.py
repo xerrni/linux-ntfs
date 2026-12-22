@@ -262,6 +262,59 @@ def mmap_hole(t):           # 13: write faults into a hole
     os.close(fd)
 
 
+@case
+def dio_prealloc_512(t):    # 17: small direct writes into fallocated space
+    fd, p = fresh("dp")
+    os.posix_fallocate(fd, 0, 4000 * 512)
+    os.fsync(fd)
+    os.close(fd)
+    fd = os.open(p, os.O_WRONLY | os.O_DIRECT)
+    t.start()
+    n = seq(fd, 4000 * 512, 512)
+    os.fsync(fd)
+    t.stop(n)
+    os.close(fd)
+
+
+@case
+def dio_cross_eof(t):       # 16: a direct write that starts below i_size
+    fds = []
+    for i in range(16):
+        fd, p = fresh(f"ce{i}")
+        assert os.pwrite(fd, bytes(65536), 0) == 65536
+        os.fsync(fd)
+        os.close(fd)
+        fds.append(os.open(p, os.O_WRONLY | os.O_DIRECT))
+    b = aligned(16 * MIB)
+    t.start()
+    for fd in fds:
+        assert os.pwrite(fd, b, 0) == 16 * MIB
+    t.stop(len(fds))
+    for fd in fds:
+        assert os.fstat(fd).st_size == 16 * MIB
+        os.close(fd)
+
+
+@case
+def mmap_eof(t):            # 13: a write fault in the last page of a file
+    n = 400
+    fds = []
+    for i in range(n):
+        fd, _ = fresh(f"me{i}", 2 * CS + 100)
+        os.pwrite(fd, b"x", 2 * CS + 99) if CS > 4096 else None
+        fds.append(fd)
+    os.sync()
+    maps = [mmap.mmap(fd, 2 * CS + 100) for fd in fds]
+    t.start()
+    for m in maps:
+        m[2 * CS] = 1
+    t.stop(n)
+    for m in maps:
+        m.close()
+    for fd in fds:
+        os.close(fd)
+
+
 def fragment(name, extents):
     """A file of @extents one-cluster extents, each after a hole."""
     fd, p = fresh(name)
@@ -316,6 +369,29 @@ def nowait_dio(t):          # 16: the range check of RWF_NOWAIT
     t.stop(done)
     assert done > 7000, (done, again)
     os.close(fd)
+
+
+@case
+def nowait_dio_long(t):     # 16: one RWF_NOWAIT write over many extents
+    n = min(4096, 128 * MIB // CS)
+    fds = [fresh(f"nl{i}")[0] for i in range(2)]
+    b = os.urandom(CS)
+    for i in range(n):              # interleaved, so every cluster is an extent
+        for f in fds:
+            assert os.pwrite(f, b, i * CS) == CS
+            os.fdatasync(f)
+    fd = os.open(f"{M}/nl0", os.O_WRONLY | os.O_DIRECT)
+    b = aligned(n * CS)
+    iov = Iovec(ctypes.addressof(ctypes.c_char.from_buffer(b)), n * CS)
+    done = 0
+    t.start()
+    for _ in range(4):
+        r = libc.pwritev2(fd, ctypes.byref(iov), 1, ctypes.c_long(0), 0, 8)
+        done += max(r, 0)
+    t.stop(done // MIB)
+    print(f"NOWAIT {CS} {done} of {4 * n * CS}")
+    for f in (*fds, fd):
+        os.close(f)
 
 
 @case
