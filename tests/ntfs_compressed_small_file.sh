@@ -10,7 +10,8 @@
 #   their data is in the MFT record (with this driver, setting the attribute
 #   moves it out at once).  A write of 600 more bytes moves it out, with /proc/thread-self/fail-nth set to 1, 2, 3, ...
 #   until the write no longer reaches the injected failure.  After each one,
-#   sync, drop_caches and read: the first 100 bytes must still be there.  The
+#   the first 100 bytes must still be there, read at once and after sync and
+#   drop_caches.  The
 #   free space holds 0x5a before, so clusters that were never written show it.
 # For each of $CLUSTERS up to 4 KiB (no compression above), then ntfsck -n and a
 # dmesg check.  "grow" needs the fault injection of the "debug" flavour of
@@ -97,17 +98,24 @@ for n in range(1, 120):
     except OSError:
         left = 1
     os.pwrite(nth, b"0", 0)
-    drop()
-    try:
-        got = os.pread(fd, 100, 0)
-    except OSError as e:
-        got = e.strerror
-    if got != b"a" * 100:
-        lost += 1
-        print(f"fail-nth {n}: the first 100 bytes are gone: {got[:12]!r}")
+    # Read before anything writes the page back, then from the disk.
+    for when in "at once", "from disk":
+        try:
+            got = os.pread(fd, 100, 0)
+        except OSError as e:
+            got = e.strerror
+        if got != b"a" * 100:
+            lost += 1
+            print(f"fail-nth {n}: read {when}, the first 100 bytes are gone: {got[:12]!r}")
+            break
+        drop()
     os.close(fd)
     if left > 1:
         break
+# ntfsck reports the flags that ntfs-3g gives to resident compressed files.
+for name in os.listdir(f"{m}/d"):
+    if not os.stat(f"{m}/d/{name}").st_blocks:
+        os.unlink(f"{m}/d/{name}")
 print(f"grow: {n} rounds, {failed} writes failed, {lost} lost the old data")
 sys.exit(lost != 0)
 PY
@@ -125,7 +133,7 @@ for cs in $CLUSTERS; do
 			umount "$M"
 			# The test means nothing unless the files are compressed and resident.
 			info=$("$NTFSINFO" -F /d/g1 $IMG 2>&1 | sed -n '/Dumping attribute [$]DATA/,/Dumping attribute [$][^D]/p')
-			if ! grep -qE 'Resident:[[:space:]]*Yes' <<<"$info" || ! grep -q COMPRESSED <<<"$info"; then
+			if ! grep -qE 'Resident:[[:space:]]*Yes' <<<"$info" || ! grep -qE 'Attribute flags:[[:space:]]*0x0001' <<<"$info"; then
 				fail "$tag setup: /d/g1 is not a resident compressed file"
 				echo "$info" | head -12
 			fi
