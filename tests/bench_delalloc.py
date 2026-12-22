@@ -495,6 +495,21 @@ def short_write_frag(t):    # 8: short writes behind many extents
     os.close(fd)
 
 
+@case
+def plain_write_frag(t):    # 8: the same file, with writes of what is there
+    fd, _ = fragment("pf", NEXT)
+    base = 2 * (NEXT + 1) * CS
+    base += -base % 65536
+    os.ftruncate(fd, base + 1001 * 65536)
+    os.fsync(fd)
+    b = bytes(4096)
+    t.start()
+    for i in range(1000):
+        assert os.pwrite(fd, b, base + i * 65536) == 4096
+    t.stop(1000)
+    os.close(fd)
+
+
 class Iovec(ctypes.Structure):
     _fields_ = [("base", ctypes.c_void_p), ("len", ctypes.c_size_t)]
 
