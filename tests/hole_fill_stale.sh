@@ -6,6 +6,7 @@
 # $HOLE_MODES (default "dio buffered mkwrite"): a fresh 64 MiB volume,
 # RACE_SECONDS (default 30) of passes, a remount and a check of the file on
 # disk, ntfsck -n; a dmesg check at the end.
+# shardable
 . "$HARNESS/guest_lib.sh"
 mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
 mkdir -p /dev/shm	# multiprocessing needs it
@@ -14,6 +15,7 @@ IMG=/mnt/hole-fill.img
 for mode in ${HOLE_MODES:-dio buffered mkwrite}; do
 	for cs in $CLUSTERS; do
 		tag="hole fill $mode c$cs"
+		my_turn || continue
 		mark "$tag"
 		rm -f $IMG; truncate -s 64M $IMG
 		mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }

@@ -111,6 +111,23 @@ jobs:
           path: kernel.tar
           retention-days: 7
 
+  # only for the compiler cache: test-kernel.yml with flavour "fast" would
+  # compile everything otherwise
+  cache-fast:
+    needs: [lint, lint-ubuntu]
+    if: github.event_name != 'push' || github.ref == 'refs/heads/master'
+    name: compiler cache (fast)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/kernel
+        with:
+          distro: ubuntu-26.04
+          flavour: fast
+          tools: "false"
+          save-cache: "true"
+
   ntfs-next:
     needs: build
     strategy:

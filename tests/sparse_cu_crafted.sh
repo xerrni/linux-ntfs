@@ -8,6 +8,7 @@
 # and no UBSAN shift-out-of-bounds (build with CONFIG_UBSAN_SHIFT to see it).
 # Mounted read-write: a refused value must not leave the volume marked dirty.
 # CRAFT_CLUSTERS / CRAFT_VALUES override the defaults.
+# shardable
 . "$HARNESS/guest_lib.sh"
 for cs in ${CRAFT_CLUSTERS:-4096 65536}; do
 	base=$W/d-$cs.img; rm -f "$base" "$W"/exp-d-"$cs".json; truncate -s 256M "$base"
@@ -20,6 +21,7 @@ for cs in ${CRAFT_CLUSTERS:-4096 65536}; do
 	ino_s=$(mft_no "$base" /sparse.bin); ino_h=$(mft_no "$base" /host.txt)
 	for which in named unnamed; do
 		for v in ${CRAFT_VALUES:-0 1 2 3 4 20 31 200}; do
+			my_turn || continue
 			img=$W/d-$cs-$which-$v.img; cp --sparse=always "$base" "$img"
 			if [ $which = named ]; then ino=$ino_h; f=$M/host.txt:sp; else ino=$ino_s; f=$M/sparse.bin; fi
 			python3 "$HARNESS"/set_compression_unit.py "$img" "$ino" "$v" $which

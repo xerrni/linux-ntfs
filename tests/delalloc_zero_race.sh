@@ -5,11 +5,13 @@
 # delalloc_zero_race.py).  One fresh volume per cluster size of $CLUSTERS,
 # RACE_SECONDS (default 30) of rounds each, then ntfsck -n and a dmesg check.
 # RACE_THREADS (default 3) FIEMAP threads; 0 = control run without them.
+# shardable
 . "$HARNESS/guest_lib.sh"
 mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
 IMG=/mnt/zero-race.img
 for cs in $CLUSTERS; do
 	tag="zero race c$cs"
+	my_turn || continue
 	mark "$tag"
 	rm -f $IMG; truncate -s 128M $IMG
 	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }

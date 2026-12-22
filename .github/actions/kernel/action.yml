@@ -163,8 +163,12 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: ~/.cache/ccache-kernel
-        key: ccache-kernel-${{ inputs.distro }}-${{ steps.src.outputs.sha }}
-        restore-keys: ccache-kernel-${{ inputs.distro }}-
+        # A run that does not save takes the newest cache, also when there is
+        # an older one of the same commit: that can be from another config.
+        key: ccache-kernel-${{ inputs.distro }}-${{ inputs.flavour }}-${{ inputs.save-cache == 'true' && steps.src.outputs.sha || 'newest' }}
+        restore-keys: |
+          ccache-kernel-${{ inputs.distro }}-${{ inputs.flavour }}-
+          ccache-kernel-${{ inputs.distro }}-
     - name: Build the kernel
       if: inputs.build == 'true'
       shell: bash

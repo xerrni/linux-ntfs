@@ -9,6 +9,7 @@
 # (default "shortwrite truncate": the short write rollback, then ftruncate
 # up and down), each $RA_SECONDS (default 20), then ntfsck -n.  The
 # warning is a WARN_ON_ONCE: only the first case that hits it fails.
+# shardable
 . "$HARNESS/guest_lib.sh"
 BIN=$HARNESS/readahead_past_runlist
 [ -x "$BIN" ] || { fail "build $BIN on the host first"; exit 0; }
@@ -17,6 +18,7 @@ IMG=/mnt/ra.img
 for cs in $CLUSTERS; do
 	for mode in ${RA_MODES:-shortwrite truncate}; do
 		tag="readahead past runlist $mode c$cs"
+		my_turn || continue
 		mark "$tag"
 		rm -f $IMG; truncate -s 64M $IMG
 		mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }

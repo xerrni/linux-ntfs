@@ -25,7 +25,9 @@ got = {}
 for line in open(sys.argv[2]):
     f = line.split()
     if len(f) >= 5 and f[1] == "pass" and f[3] == "fail":
-        got[f[0]] = "fail" if int(f[4]) or "did not finish" in line else "pass"
+        # a "# shardable" test has a line of each shard
+        bad = int(f[4]) or "did not finish" in line or got.get(f[0]) == "fail"
+        got[f[0]] = "fail" if bad else "pass"
 changed = 0
 for name, want in sorted(expected.items()):
     have = got.get(name, "missing")

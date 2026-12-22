@@ -47,7 +47,7 @@ on:
       shards:
         description: Test jobs per distribution (tests/shard.py splits the tests by run time)
         type: number
-        default: 4
+        default: 8
 
 permissions:
   contents: read

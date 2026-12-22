@@ -10,6 +10,14 @@ M=$W/mnt
 mkdir -p "$M"
 echo "### kernel $(uname -r)"
 fail() { echo "FAIL: $*"; }
+# my_turn: is the next case of a "# shardable" test one for this shard?  Call
+# it once per case: "my_turn || continue".  Without SHARD=I/N every case is.
+# A test with fewer cases than shards sets turn=K first, so that not all such
+# tests give their cases to the first shards.
+my_turn() {
+	turn=$((${turn:-0} + 1))
+	[ -z "${SHARD:-}" ] || [ $(((turn - 1) % ${SHARD#*/} + 1)) = "${SHARD%/*}" ]
+}
 mkntfs() {	# the scripts hide its output: keep it in $W/mkntfs-errors.log on failure
 	local out rc
 	out=$(command mkntfs "$@" 2>&1); rc=$?

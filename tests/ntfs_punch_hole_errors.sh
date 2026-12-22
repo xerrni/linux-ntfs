@@ -21,6 +21,7 @@
 #          block, at the cluster sizes in $COMP_CLUSTERS (default
 #          "512 4096"; compression needs <= 4 KiB).
 # Needs the "debug" flavour of build_kernel.sh (fault injection).
+# shardable
 . "$HARNESS/guest_lib.sh"
 mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
 mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
@@ -131,6 +132,7 @@ for kind in ${KINDS:-punch zero}; do
 	else sizes=${COMP_CLUSTERS:-512 4096}; fi
 	for cs in $sizes; do
 		tag="punch hole errors $kind c$cs"
+		my_turn || continue
 		mark "$tag"
 		rm -f $IMG; truncate -s 64M $IMG
 		mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }

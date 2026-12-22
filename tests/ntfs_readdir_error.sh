@@ -17,7 +17,9 @@
 #
 # Example:
 #   CLUSTERS=4096 tests/run_guest_script.sh BUILD WORK tests/ntfs_readdir_error.sh
+# shardable
 . "$HARNESS/guest_lib.sh"
+turn=4	# see my_turn()
 mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
 IMG=/mnt/rderr.img
 cat > /mnt/rderr.py <<'PY'
@@ -184,6 +186,7 @@ print(f"done: {bad} bad")
 PY
 for cs in $CLUSTERS; do
 	tag="readdir error c$cs"
+	my_turn || continue
 	mark "$tag"
 	rm -f $IMG; truncate -s 256M $IMG
 	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }

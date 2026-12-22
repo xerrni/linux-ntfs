@@ -5,11 +5,14 @@
 # fresh volume per cluster size of $CLUSTERS, RACE_SECONDS (default 60) each,
 # RACE_THREADS (default 2) writeback threads (0 = control), then ntfsck -n
 # and a dmesg check.
+# shardable
 . "$HARNESS/guest_lib.sh"
+turn=4	# see my_turn()
 mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
 IMG=/mnt/wb-race.img
 for cs in $CLUSTERS; do
 	tag="wb race c$cs"
+	my_turn || continue
 	mark "$tag"
 	rm -f $IMG; truncate -s 256M $IMG
 	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
