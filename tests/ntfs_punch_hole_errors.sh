@@ -96,6 +96,9 @@ for n in range(1, 1000):
         left = 1
     os.pwrite(NTH, b"0", 0)
     want = new if r >= 0 else old
+    if kind == "zero" and 0 < r < LEN:
+        # a short write: the rest of the range keeps its old data
+        want = old[:OFF] + bytes(r) + old[OFF + r:]
     if r < 0:
         failed += 1
     # the open fd keeps the inode, and with it the runlist, in memory
@@ -123,8 +126,8 @@ print("END", n - 1, "sites", failed, "failed", bad, "bad")
 PY
 }
 
-for kind in punch zero; do
-	if [ $kind = punch ]; then sizes=${CLUSTERS:-512 4096 16384 65536}
+for kind in ${KINDS:-punch zero}; do
+	if [ "$kind" = punch ]; then sizes=${CLUSTERS:-512 4096 16384 65536}
 	else sizes=${COMP_CLUSTERS:-512 4096}; fi
 	for cs in $sizes; do
 		tag="punch hole errors $kind c$cs"
@@ -132,7 +135,7 @@ for kind in punch zero; do
 		rm -f $IMG; truncate -s 64M $IMG
 		mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
 		mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount"; continue; }
-		scan $kind $IMG "$cs" > "$W"/ph-scan.txt 2>&1
+		scan "$kind" $IMG "$cs" > "$W"/ph-scan.txt 2>&1
 		head -20 "$W"/ph-scan.txt
 		if ! grep -q "^END" "$W"/ph-scan.txt; then
 			fail "$tag: scan did not finish"
