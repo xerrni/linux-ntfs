@@ -9,6 +9,8 @@
 #   evict    drop the inode from memory, and then append like that,
 #   closed   write the first 8 KiB, close the file, sync, and drop the inode from
 #            memory: the size must stay 20000,
+#   path     truncate by path with the file closed, drop the inode from memory and
+#            extend the file: no kernel so far handles this, so it is KNOWN,
 #   falloc   fallocate() the first 64 KiB (this one truncates to 16384 bytes: the
 #            write of a partial last block splits the old extent at EOF), or
 #   partial  extend the file to 32 KiB, drop the inode from memory, fsync the
@@ -55,7 +57,7 @@ def clear(nth):
 
 res, hit = {}, {}
 for feat in "no-holes", "^no-holes":
-    for how in os.environ.get("HOW", "extend,fresh,write,append,evict,closed,falloc,partial").split(","):
+    for how in os.environ.get("HOW", "extend,fresh,write,append,evict,closed,path,falloc,partial").split(","):
         NEW = 16384 if how == "falloc" else 20000
         for n in range(int(os.environ.get("FROM", 1)), 200):
             sh(f"umount {m}; rm -f {img}; truncate -s 1G {img}; mkfs.btrfs -q -f -O {feat} {img}; mount -o loop {img} {m}")
@@ -71,11 +73,17 @@ for feat in "no-holes", "^no-holes":
             if how == "partial":
                 os.sync()    # commit, so that a log replay finds the old extent
                 os.pwrite(fd, data[:8192], 0)
+            if how == "path":
+                os.close(fd)
+                fd = -1
             nth = os.open("/proc/thread-self/fail-nth", os.O_RDWR)
             err = 0
             os.write(nth, str(n).encode())
             try:
-                os.ftruncate(fd, NEW)
+                if how == "path":
+                    os.truncate(f"{m}/f", NEW)
+                else:
+                    os.ftruncate(fd, NEW)
             except OSError as e:
                 err = e.errno
             left = os.pread(nth, 16, 0).strip(b"\0\n").decode()
@@ -83,14 +91,15 @@ for feat in "no-holes", "^no-holes":
             os.close(nth)
             hit[left == "0"] = hit.get(left == "0", 0) + 1
             if left != "0":
-                os.close(fd)
+                if fd >= 0:
+                    os.close(fd)
                 break
             if os.statvfs(m).f_flag & os.ST_RDONLY:
                 kind = "aborted"
             elif not err:
                 kind = "ok"
             else:
-                size = os.fstat(fd).st_size
+                size = os.stat(f"{m}/f").st_size
                 kind = f"errno {err}, size {size}"
                 want = data[:size]
                 if size == NEW and how in ("extend", "fresh"):
@@ -108,6 +117,12 @@ for feat in "no-holes", "^no-holes":
                         fd = os.open(f"{m}/f", os.O_RDWR)
                     os.pwrite(fd, b"\xee" * (OLD - NEW), NEW)
                     want = data[:NEW] + b"\xee" * (OLD - NEW)
+                elif how == "path":
+                    os.sync()
+                    sh("for i in 1 2 3; do echo 3 > /proc/sys/vm/drop_caches; done")
+                    fd = os.open(f"{m}/f", os.O_RDWR)
+                    os.ftruncate(fd, OLD)
+                    want = data[:size] + bytes(OLD - size)
                 elif how == "closed":
                     os.pwrite(fd, data[:8192], 0)
                     os.close(fd)
@@ -151,6 +166,9 @@ sh(f"umount {m}")
 bad = 0
 for (feat, how, kind), ns in res.items():
     b = "BAD" in kind or "check:" in kind
+    if b and how == "path":
+        print(f"KNOWN L {feat} {how}: {kind.replace('BAD ', '')} (nth {ns})")
+        continue
     bad += b * len(ns)
     print(f"{'BAD' if b else 'RESULT'} L {feat} {how}: {kind} (nth {ns})")
 print(f"RESULT L: bad={bad}, failure reached: {hit}")
