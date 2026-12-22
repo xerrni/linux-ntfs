@@ -37,6 +37,7 @@ delalloc_edge_zero_abort 4
 attr_st_blocks 4
 delalloc_partial_cluster 5
 delalloc_writeback_error 8
+delalloc_error_rewrite 30
 keep_size_short_write 4
 killed_write_mmap 4
 ntfs_compressed_dir 4
