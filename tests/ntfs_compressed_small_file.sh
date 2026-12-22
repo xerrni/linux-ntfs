@@ -6,8 +6,9 @@
 #   store through the mapping must be refused (SIGBUS): writeback would write
 #   the page as it is over the compressed data.  The file must read back as
 #   written after drop_caches.
-# grow: a file of 100 bytes has its data in the MFT record.  A write of 600
-#   more bytes moves it out, with /proc/thread-self/fail-nth set to 1, 2, 3, ...
+# grow: files of 100 bytes in a compressed directory, made with ntfs-3g, so that
+#   their data is in the MFT record (with this driver, setting the attribute
+#   moves it out at once).  A write of 600 more bytes moves it out, with /proc/thread-self/fail-nth set to 1, 2, 3, ...
 #   until the write no longer reaches the injected failure.  After each one,
 #   sync, drop_caches and read: the first 100 bytes must still be there.  The
 #   free space holds 0x5a before, so clusters that were never written show it.
@@ -63,6 +64,14 @@ if what == "mapping":
     print(f"mapping: store {'refused' if refused else 'accepted'}, wrong bytes: {bad}")
     sys.exit(not refused or bad != 0)
 
+if what == "make":
+    os.mkdir(f"{m}/d")
+    os.setxattr(f"{m}/d", "system.ntfs_attrib_be", b"\0\0\x08\x10", follow_symlinks=False)
+    for n in range(1, 120):
+        with open(f"{m}/d/g{n}", "wb") as f:
+            f.write(b"a" * 100)
+    sys.exit()
+
 fd = os.open(f"{m}/fill", os.O_WRONLY | os.O_CREAT, 0o644)
 try:
     while True:
@@ -75,12 +84,9 @@ os.unlink(f"{m}/fill")
 os.sync()
 nth = os.open("/proc/thread-self/fail-nth", os.O_RDWR)
 lost = failed = 0
-for n in range(1, 400):
-    p = f"{m}/g{n}"
-    fd = os.open(p, os.O_RDWR | os.O_CREAT, 0o644)
-    os.setxattr(p, *ATTR)
-    os.pwrite(fd, b"a" * 100, 0)
-    os.fsync(fd)
+for n in range(1, 120):
+    p = f"{m}/d/g{n}"
+    fd = os.open(p, os.O_RDWR)
     os.pwrite(nth, str(n).encode(), 0)
     try:
         os.pwrite(fd, b"b" * 600, 100)
@@ -100,8 +106,7 @@ for n in range(1, 400):
         lost += 1
         print(f"fail-nth {n}: the first 100 bytes are gone: {got[:12]!r}")
     os.close(fd)
-    os.unlink(p)
-    if left > 1 or n - failed > 200:
+    if left > 1:
         break
 print(f"grow: {n} rounds, {failed} writes failed, {lost} lost the old data")
 sys.exit(lost != 0)
@@ -114,6 +119,17 @@ for cs in $CLUSTERS; do
 		mark "$tag"
 		rm -f $IMG; truncate -s 64M $IMG
 		mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
+		if [ "$part" = grow ]; then
+			ntfs-3g -o rw,compression,streams_interface=windows $IMG "$M" || { fail "$tag ntfs-3g"; continue; }
+			python3 /mnt/small.py "$M" make || fail "$tag make"
+			umount "$M"
+			# The test means nothing unless the files are compressed and resident.
+			info=$("$NTFSINFO" -F /d/g1 $IMG 2>&1 | sed -n '/Dumping attribute [$]DATA/,/Dumping attribute [$][^D]/p')
+			if ! grep -qE 'Resident:[[:space:]]*Yes' <<<"$info" || ! grep -q COMPRESSED <<<"$info"; then
+				fail "$tag setup: /d/g1 is not a resident compressed file"
+				echo "$info" | head -12
+			fi
+		fi
 		mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount"; continue; }
 		if python3 /mnt/small.py "$M" "$part"; then echo "PASS: $tag"; else fail "$tag"; fi
 		umount "$M"
