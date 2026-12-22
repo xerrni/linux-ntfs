@@ -96,3 +96,7 @@ compressed_short_copy fail
 # the block device, which the writes bypass. Fixed by Baolin Liu's "ntfs: read
 # compression units without the block device page cache".
 ntfs_compressed_reread fail
+
+# ntfs_damaged_mft_runlist: a highest VCN of 0 hides that the mapping pairs of
+# $MFT end too early.
+ntfs_damaged_mft_runlist fail

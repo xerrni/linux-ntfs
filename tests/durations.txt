@@ -56,3 +56,4 @@ ntfs_falloc_zero_failure 20
 ntfs_readdir_error 15
 compressed_short_copy 15
 ntfs_compressed_reread 25
+ntfs_damaged_mft_runlist 5
