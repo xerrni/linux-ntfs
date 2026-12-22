@@ -59,3 +59,4 @@ compressed_short_copy 15
 ntfs_compressed_reread 25
 ntfs_damaged_mft_runlist 5
 zero_gap_race 35
+ntfs_compressed_small_file 40

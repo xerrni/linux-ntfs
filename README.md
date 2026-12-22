@@ -123,6 +123,7 @@ its usage with `--help`.
 | ntfs_punch_hole_errors | a hole punch (fallocate PUNCH_HOLE, and a compressed overwrite with zeroes) that fails at any fault site leaves the file as it was, the same before and after a remount; needs the debug flavour |
 | ntfs_falloc_zero_failure | a fallocate() whose zeroing fails (dm-flakey write errors) leaves the hole reading as zeroes, not the old contents of the new clusters |
 | ntfs_compressed_past_2g | a write to part of a compression block at and past 2 GiB keeps the rest of the block |
+| ntfs_compressed_small_file | a store through a mapping older than the compressed flag is refused, and a failed write (injected ENOMEM) that moves a small compressed file out of its MFT record keeps the old data |
 | ntfs_compressed_short_alloc | a file with a few clusters allocated by fallocate() cannot be compressed, or takes compressed writes without damage |
 | compressed_short_copy | a write to a compressed file whose source becomes unreadable during the copy does not store uninitialized pages, and one that runs out of space returns what it wrote |
 | ntfs_compressed_reread | a compressed file reads back what was written last after its page cache is dropped, and not what its clusters held before |

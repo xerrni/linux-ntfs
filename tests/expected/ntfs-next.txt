@@ -52,6 +52,7 @@ delalloc_reserve_race fail
 readahead_past_runlist pass
 ntfs_compressed_dir fail
 ntfs_compressed_past_2g fail
+ntfs_compressed_small_file fail
 ntfs_compressed_short_alloc fail
 ntfs_compressed_xattr_race fail
 ntfs_compressed_frag_write fail
