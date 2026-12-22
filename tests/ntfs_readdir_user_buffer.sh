@@ -20,7 +20,9 @@
 # 5. unsorted: in a damaged index, where a third of the names are the same, one
 #    call with a large buffer ends. It may return some of these names again, as
 #    a lookup of the name to continue from can find an earlier one, but not
-#    go round until the buffer is full.
+#    go round until the buffer is full.  Reading it with small buffers ends
+#    too, and so does a directory of three files whose entries are b, c, a on
+#    disk, read with a buffer that has room for two of them (Baolin Liu).
 # Then ntfsck -n and a dmesg check.  STEPS runs only some of them.
 #
 # Example:
@@ -145,14 +147,50 @@ if what == "damage":
                 b[i * 512 - 2:i * 512] = b[uo:uo + 2]
             img[pos:pos + size] = bytes(b)
             pos = img.find(b"INDX", pos + size)
-    print(f"damage: {done} names changed")
-    sys.exit(done < files // 4)
+        # Turn the entries a, b, c of the small directory into b, c, a.
+        small, pos = 0, img.find(b"FILE")
+        while pos >= 0:
+            uo, uc = struct.unpack_from("<HH", img, pos + 4)
+            size = (uc - 1) * 512
+            if pos % 512 or size not in (1024, 4096) or pos + size > len(img):
+                pos = img.find(b"FILE", pos + 1)
+                continue
+            b = bytearray(img[pos:pos + size])
+            for i in range(1, uc):
+                b[i * 512 - 2:i * 512] = b[uo + 2 * i:uo + 2 * i + 2]
+            at, = struct.unpack_from("<H", b, 0x14)
+            while at + 8 <= size:
+                typ, alen = struct.unpack_from("<II", b, at)
+                if typ == 0xffffffff or not alen:
+                    break
+                if typ == 0x90 and not b[at + 8]:
+                    root = at + struct.unpack_from("<H", b, at + 0x14)[0] + 0x10
+                    ent, end = (root + v for v in struct.unpack_from("<II", b, root))
+                    names = []
+                    while ent + 0x54 <= end and not b[ent + 12] & 2:
+                        names.append((ent + 0x52, b[ent + 0x50], bytes(b[ent + 0x52:ent + 0x54])))
+                        ent += struct.unpack_from("<H", b, ent + 8)[0]
+                    if [(n, c) for _, n, c in names] == [(1, b"a\0"), (1, b"b\0"), (1, b"c\0")]:
+                        for (ofs, _, _), c in zip(names, (b"b\0", b"c\0", b"a\0")):
+                            b[ofs:ofs + 2] = c
+                        small += 1
+                at += alen
+            for i in range(1, uc):
+                b[uo + 2 * i:uo + 2 * i + 2] = b[i * 512 - 2:i * 512]
+                b[i * 512 - 2:i * 512] = b[uo:uo + 2]
+            img[pos:pos + size] = bytes(b)
+            pos = img.find(b"FILE", pos + size)
+    print(f"damage: {done} names changed, {small} small directories")
+    sys.exit(done < files // 4 or small != 1)
 if what in ("fill", "unsorted"):
     d = f"{mnt}/unsorted"
     if what == "fill":
         os.mkdir(d)
         for i in range(files):
             open(f"{d}/n{i:05d}", "w").close()
+        os.mkdir(f"{mnt}/small")
+        for n in "abc":
+            open(f"{mnt}/small/{n}", "w").close()
         sys.exit()
     size = 1 << 21
     buf = ctypes.create_string_buffer(size)
@@ -162,6 +200,21 @@ if what in ("fill", "unsorted"):
     if len(got) > 2 * files or len(got) < files // 3:
         print(f"FAIL: one call returned {len(got)} names, the index has {files + 2}")
     print(f"unsorted: {len(got)} names")
+    for d, size, count in (f"{mnt}/small", 56, 3), (d, 300, files), (d, 4096, files), (d, 32768, files):
+        fd, got, end = os.open(d, os.O_RDONLY | os.O_DIRECTORY), [], "no end"
+        while len(got) <= 2 * count + 2:
+            try:
+                n = getdents(fd, ctypes.addressof(buf), size)
+            except OSError as e:
+                end = os.strerror(e.errno)
+                break
+            if not n:
+                end = "end"
+                break
+            got += [e[0] for e in parse(ctypes.string_at(buf, n))]
+        os.close(fd)
+        print(f"{'FAIL: ' if end == 'no end' else ''}{os.path.basename(d)}, buffer {size}: "
+              f"{len(got)} names, then {end}{': ' + ' '.join(got) if count == 3 else ''}")
     sys.exit()
 if what in ("hide", "hidden"):
     d = f"{mnt}/hidden"
@@ -280,7 +333,7 @@ for cs in $CLUSTERS; do
 	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
 	mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount"; continue; }
 	for step in ${STEPS:-order race listing}; do
-		[ "$step" != hidden ] || continue
+		[[ $step != hidden && $step != unsorted ]] || continue
 		case $step in
 		race) arg=${RACE_SECS:-5} ;;
 		*) arg=${FILES:-3000} ;;

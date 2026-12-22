@@ -83,6 +83,11 @@ eof_folio_race pass
 ntfs_falloc_zero_failure fail
 ntfs_punch_hole_errors fail
 
+# ntfs_readdir_user_buffer: getdents64() into a mapping of a file in the same
+# directory can deadlock with fsync() of that file, and in a damaged index that
+# is not sorted it returns the same names on every call.
+ntfs_readdir_user_buffer fail
+
 # ntfs_readdir_error: readdir() ends a listing without an error at an index
 # block that it cannot read.
 ntfs_readdir_error fail
