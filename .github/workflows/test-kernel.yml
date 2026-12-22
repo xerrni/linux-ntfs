@@ -181,6 +181,11 @@ jobs:
         with:
           pattern: reproducer-logs-*
           path: logs
+      # A single artifact is not put in a directory of its name.
+      - run: |
+          if ls logs/results-*.txt > /dev/null 2>&1; then
+            mkdir logs/reproducer-logs-all-1; mv logs/results-*.txt logs/reproducer-logs-all-1/
+          fi
       - name: All results, one line per test and distribution
         run: |
           {

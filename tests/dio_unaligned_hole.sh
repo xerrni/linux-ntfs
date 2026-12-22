@@ -2,7 +2,10 @@
 # Guest script (run with run_guest_script.sh): a direct write that is not
 # aligned to the logical block size must fail with EINVAL and leave the file as
 # it was, whether it meets allocated clusters, a hole or the end of the
-# file.  An aligned one into a hole must store its data.  For each of
+# file.  So must one with a second buffer that is not aligned, and one with
+# RWF_NOWAIT.  An aligned write with RWF_NOWAIT into a hole must fail with
+# EAGAIN and leave the times alone.  An aligned one without it must store its
+# data.  For each of
 # $CLUSTERS: a fresh 64 MiB volume, ntfsck -n; a dmesg check at the end.
 #
 # Example:
@@ -11,21 +14,23 @@
 mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
 IMG=/mnt/dio-unaligned.img
 cat > /mnt/dio_unaligned.py <<'PY'
-import errno, mmap, os, sys
+import errno, mmap, os, sys, time
 path, MIB = sys.argv[1], 1 << 20
 buf = mmap.mmap(-1, MIB)
 buf.write(b"\xaa" * MIB)
 bad = 0
 
 
-def write(name, off, length, want):
+def write(name, off, length, want, flags=0, bufs=None):
     """One direct write; want is 0 or an errno."""
     global bad
     before = open(path, "rb").read()
+    mtime = os.stat(path).st_mtime_ns
+    time.sleep(0.02)
     fd = os.open(path, os.O_RDWR | os.O_DIRECT)
     err = 0
     try:
-        n = os.pwritev(fd, [memoryview(buf)[:length]], off)
+        n = os.pwritev(fd, bufs or [memoryview(buf)[:length]], off, flags)
         if n != length:
             err = -n
     except OSError as e:
@@ -36,10 +41,11 @@ def write(name, off, length, want):
     if not want:
         expect = before.ljust(off + length, b"\0")
         expect = expect[:off] + b"\xaa" * length + expect[off + length:]
-    ok = err == want and after == expect
+    touched = want and os.stat(path).st_mtime_ns != mtime
+    ok = err == want and after == expect and not touched
     bad += not ok
     print(f"{'ok' if ok else 'BAD'}: {name}: got {errno.errorcode.get(err, err)}, "
-          f"want {errno.errorcode.get(want, want)}, contents {'right' if after == expect else 'WRONG'}")
+          f"want {errno.errorcode.get(want, want)}, contents {'right' if after == expect else 'WRONG'}{', mtime changed' if touched else ''}")
 
 
 with open(path, "wb") as f:             # 1 MiB of data, then a 3 MiB hole
@@ -49,6 +55,11 @@ with open(path, "wb") as f:             # 1 MiB of data, then a 3 MiB hole
 for where, off in ("allocated", 0), ("hole", 2 * MIB), ("end of file", 4 * MIB):
     write(f"{where}, offset not aligned", off + 100, 4096, errno.EINVAL)
     write(f"{where}, length not aligned", off, 4196, errno.EINVAL)
+    write(f"{where}, offset not aligned, NOWAIT", off + 100, 4096, errno.EINVAL, os.RWF_NOWAIT)
+    two = [memoryview(buf)[:4096], memoryview(buf)[4196:8292]]
+    write(f"{where}, second buffer not aligned", off, 8192, errno.EINVAL, bufs=two)
+write("hole, aligned, NOWAIT", 3 * MIB, 65536, errno.EAGAIN, os.RWF_NOWAIT)
+write("half allocated, aligned, NOWAIT", MIB - 65536, 131072, errno.EAGAIN, os.RWF_NOWAIT)
 write("allocated, aligned", 0, 65536, 0)
 write("hole, aligned", 2 * MIB, 65536, 0)
 write("end of file, aligned", 4 * MIB, 65536, 0)
