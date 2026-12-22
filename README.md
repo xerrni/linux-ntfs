@@ -124,6 +124,8 @@ its usage with `--help`.
 | ntfs_falloc_zero_failure | a fallocate() whose zeroing fails (dm-flakey write errors) leaves the hole reading as zeroes, not the old contents of the new clusters |
 | ntfs_compressed_past_2g | a write to part of a compression block at and past 2 GiB keeps the rest of the block |
 | ntfs_compressed_short_alloc | a file with a few clusters allocated by fallocate() cannot be compressed, or takes compressed writes without damage |
+| compressed_short_copy | a write to a compressed file whose source becomes unreadable during the copy does not store uninitialized pages, and one that runs out of space returns what it wrote |
+| ntfs_compressed_reread | a compressed file reads back what was written last after its page cache is dropped, and not what its clusters held before |
 | ntfs_readdir_error | reading a directory with a damaged index block ends in an error, not as if the directory were complete |
 | ntfs_readdir_user_buffer | getdents() into a mapping of a file in the same directory does not deadlock with fsync() of that file; a directory reads completely with any buffer size, from saved positions, and while the next names are deleted |
 | ntfs_compressed_xattr_race | compressed writes hold mrec_lock while they replace the attribute list that getxattr() in other processes walks (KASAN) |

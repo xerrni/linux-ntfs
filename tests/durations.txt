@@ -54,3 +54,5 @@ ntfs_compressed_past_2g 20
 ntfs_compressed_xattr_race 70
 ntfs_falloc_zero_failure 20
 ntfs_readdir_error 15
+compressed_short_copy 15
+ntfs_compressed_reread 25

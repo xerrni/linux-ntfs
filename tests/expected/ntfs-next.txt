@@ -86,3 +86,12 @@ ntfs_punch_hole_errors fail
 # ntfs_readdir_error: readdir() ends a listing without an error at an index
 # block that it cannot read.
 ntfs_readdir_error fail
+
+# compressed_short_copy: a compressed write stores uninitialized pages when the
+# copy of a whole block stops early, and returns only ENOSPC when a part of it
+# was written.
+compressed_short_copy fail
+
+# ntfs_compressed_reread: compressed clusters are read through the page cache of
+# the block device, which the writes bypass.
+ntfs_compressed_reread fail
