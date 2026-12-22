@@ -13,3 +13,4 @@ tests/init_extend_stale
 tests/vdl_write_stale
 tests/compressed_short_copy
 tests/eof_folio_race
+tests/zero_gap_race

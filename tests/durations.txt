@@ -1,7 +1,7 @@
 # Seconds each guest script ran in CI on ntfs-next (the slower distro),
 # for tests/shard.py. Refresh with: tests/shard.py --durations results*.txt
 writeback_alloc_time 20
-ntfs_compressed_stages 456
+ntfs_compressed_stages 694
 hole_fill_stale 368
 sparse_cu_crafted 464
 stale_wb_race 245
@@ -58,3 +58,4 @@ ntfs_readdir_error 400
 compressed_short_copy 15
 ntfs_compressed_reread 25
 ntfs_damaged_mft_runlist 5
+zero_gap_race 35

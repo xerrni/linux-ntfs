@@ -17,7 +17,11 @@
  * cluster is allocated with old data past them, and the second write appends
  * the rest of the cluster.
  *
- * Usage: init_extend_stale FILE OFFSET CLUSTER_SIZE [SYNCED]
+ * With BEFORE (a multiple of the page size), the second write starts that many
+ * bytes before OFFSET, in a hole. It gets a mapping for the hole first, and
+ * the cluster at OFFSET is a later part of the same write.
+ *
+ * Usage: init_extend_stale FILE OFFSET CLUSTER_SIZE [SYNCED [BEFORE]]
  * OFFSET must be page and cluster aligned. Exit status 0 when nothing of
  * the old data shows and the file reads back right, 1 when it shows or the
  * data is wrong, 2 on a setup error. Needs root (userfaultfd for
@@ -107,18 +111,20 @@ int main(int argc, char **argv)
 	struct uffd_msg msg;
 	struct pollfd pfd;
 	unsigned char *buf, *fill, *file, first[BLOCK];
-	size_t cs, len, i, start, synced, stale = 0, bad;
+	size_t cs, len, i, start, synced, before, srclen, stale = 0, bad;
 	off_t pos;
 	int fd, uffd, status, dc, tries;
 	pid_t pid;
 
-	if (argc != 4 && argc != 5)
+	if (argc < 4 || argc > 6)
 		return 2;
-	synced = argc == 5 ? atoll(argv[4]) : 0;
+	synced = argc > 4 ? atoll(argv[4]) : 0;
+	before = argc > 5 ? atoll(argv[5]) : 0;
 	start = synced ? synced : BLOCK;	/* old data can follow here */
 	pos = atoll(argv[2]);
 	cs = atoll(argv[3]);
-	len = (cs + pg - 1) / pg * pg;	/* the source and the mapping */
+	len = (cs + pg - 1) / pg * pg;	/* the mapping */
+	srclen = before + len;
 	fd = open(argv[1], O_RDWR | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0)
 		die("open");
@@ -132,25 +138,26 @@ int main(int argc, char **argv)
 		die("fsync the first write");
 
 	/* the source of the second write faults through userfaultfd */
-	buf = mmap(NULL, len, PROT_READ | PROT_WRITE,
+	buf = mmap(NULL, srclen, PROT_READ | PROT_WRITE,
 		   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	fill = mmap(NULL, len, PROT_READ | PROT_WRITE,
+	fill = mmap(NULL, srclen, PROT_READ | PROT_WRITE,
 		    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (buf == MAP_FAILED || fill == MAP_FAILED)
 		die("mmap source");
-	memset(fill, DATA, len);
+	memset(fill, DATA, srclen);
 	uffd = syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK);
 	if (uffd < 0)
 		die("userfaultfd");
 	if (ioctl(uffd, UFFDIO_API, &api))
 		die("UFFDIO_API");
 	reg.range.start = (unsigned long)buf;
-	reg.range.len = len;
+	reg.range.len = srclen;
 	reg.mode = UFFDIO_REGISTER_MODE_MISSING;
 	if (ioctl(uffd, UFFDIO_REGISTER, &reg))
 		die("UFFDIO_REGISTER");
 
-	struct child_args args = { fd, buf, cs - synced, pos + synced };
+	struct child_args args = { fd, buf, before + cs - synced,
+				     pos + synced - before };
 	size_t stack_size = 1 << 20;
 	char *stack = mmap(NULL, stack_size, PROT_READ | PROT_WRITE,
 			   MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
@@ -189,7 +196,7 @@ int main(int argc, char **argv)
 
 	copy.dst = (unsigned long)buf;
 	copy.src = (unsigned long)fill;
-	copy.len = len;
+	copy.len = srclen;
 	copy.mode = 0;
 	if (ioctl(uffd, UFFDIO_COPY, &copy))
 		die("UFFDIO_COPY");
