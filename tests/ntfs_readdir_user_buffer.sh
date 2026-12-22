@@ -21,8 +21,10 @@
 #    call with a large buffer ends. It may return some of these names again, as
 #    a lookup of the name to continue from can find an earlier one, but not
 #    go round until the buffer is full.  Reading it with small buffers ends
-#    too, and so does a directory of three files whose entries are b, c, a on
-#    disk, read with a buffer that has room for two of them (Baolin Liu).
+#    too.  Directories of three files with their entries in each order that is
+#    not sorted, such as b, c, a (Baolin Liu), are read with room for one, two
+#    or all names, also with a change between the calls: a listing that has a
+#    name twice or lacks one ends in EIO.
 # Then ntfsck -n and a dmesg check.  STEPS runs only some of them.
 #
 # Example:
@@ -119,6 +121,7 @@ if what in ("order", "race"):
     sys.exit()
 
 files, bad = int(sys.argv[3]), 0
+ORDERS = "acb", "bac", "bca", "cab", "cba"
 if what == "damage":
     # Give the entries of the second third of n00000, n00001, ... one name.
     same, done = f"n{files // 3:05d}".encode("utf-16-le"), 0
@@ -147,7 +150,7 @@ if what == "damage":
                 b[i * 512 - 2:i * 512] = b[uo:uo + 2]
             img[pos:pos + size] = bytes(b)
             pos = img.find(b"INDX", pos + size)
-        # Turn the entries a, b, c of the small directory into b, c, a.
+        # Put the entries a, b, c of the small directories into other orders.
         small, pos = 0, img.find(b"FILE")
         while pos >= 0:
             uo, uc = struct.unpack_from("<HH", img, pos + 4)
@@ -171,8 +174,8 @@ if what == "damage":
                         names.append((ent + 0x52, b[ent + 0x50], bytes(b[ent + 0x52:ent + 0x54])))
                         ent += struct.unpack_from("<H", b, ent + 8)[0]
                     if [(n, c) for _, n, c in names] == [(1, b"a\0"), (1, b"b\0"), (1, b"c\0")]:
-                        for (ofs, _, _), c in zip(names, (b"b\0", b"c\0", b"a\0")):
-                            b[ofs:ofs + 2] = c
+                        for (ofs, _, _), c in zip(names, ORDERS[small % len(ORDERS)]):
+                            b[ofs:ofs + 1] = c.encode()
                         small += 1
                 at += alen
             for i in range(1, uc):
@@ -181,16 +184,17 @@ if what == "damage":
             img[pos:pos + size] = bytes(b)
             pos = img.find(b"FILE", pos + size)
     print(f"damage: {done} names changed, {small} small directories")
-    sys.exit(done < files // 4 or small != 1)
+    sys.exit(done < files // 4 or small != len(ORDERS))
 if what in ("fill", "unsorted"):
     d = f"{mnt}/unsorted"
     if what == "fill":
         os.mkdir(d)
         for i in range(files):
             open(f"{d}/n{i:05d}", "w").close()
-        os.mkdir(f"{mnt}/small")
-        for n in "abc":
-            open(f"{mnt}/small/{n}", "w").close()
+        for i in range(len(ORDERS)):
+            os.mkdir(f"{mnt}/small{i}")
+            for n in "abc":
+                open(f"{mnt}/small{i}/{n}", "w").close()
         sys.exit()
     size = 1 << 21
     buf = ctypes.create_string_buffer(size)
@@ -200,20 +204,28 @@ if what in ("fill", "unsorted"):
     if len(got) > 2 * files or len(got) < files // 3:
         print(f"FAIL: one call returned {len(got)} names, the index has {files + 2}")
     print(f"unsorted: {len(got)} names")
-    for d, size, count in (f"{mnt}/small", 56, 3), (d, 300, files), (d, 4096, files), (d, 32768, files):
-        fd, got, end = os.open(d, os.O_RDONLY | os.O_DIRECTORY), [], "no end"
+    runs = [(d, (size,), files) for size in (300, 4096, 32768)]
+    runs += [(f"{mnt}/small{i}", sizes, 3) for i in range(len(ORDERS))
+             for sizes in ((56,), (72,), (4096,), (56, 4096), (72, 4096), (72, 24, 4096), (56, 56, 4096))]
+    for d, sizes, count in runs:    # the last size is for all further calls
+        fd, got, end, call = os.open(d, os.O_RDONLY | os.O_DIRECTORY), [], "no end", 0
         while len(got) <= 2 * count + 2:
             try:
-                n = getdents(fd, ctypes.addressof(buf), size)
+                n = getdents(fd, ctypes.addressof(buf), sizes[min(call, len(sizes) - 1)])
             except OSError as e:
                 end = os.strerror(e.errno)
                 break
+            call += 1
             if not n:
                 end = "end"
                 break
             got += [e[0] for e in parse(ctypes.string_at(buf, n))]
         os.close(fd)
-        print(f"{'FAIL: ' if end == 'no end' else ''}{os.path.basename(d)}, buffer {size}: "
+        ok = end != "no end"
+        if count == 3:
+            ok = ok and (len(got) == len(set(got)) == 5 or end == os.strerror(5))
+            order = ORDERS[int(d[-1])]
+        print(f"{'' if ok else 'FAIL: '}{order if count == 3 else os.path.basename(d)}, buffers {sizes}: "
               f"{len(got)} names, then {end}{': ' + ' '.join(got) if count == 3 else ''}")
     sys.exit()
 if what in ("hide", "hidden"):

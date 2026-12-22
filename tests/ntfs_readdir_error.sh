@@ -9,8 +9,9 @@
 # Fill a directory with $FILES names (default 3000). Then, for the first, the
 # middle and the last leaf block of its index and for every block above them,
 # clear the block's magic, mount the volume read-only and list the directory
-# with small and large buffers. The listing has to end in an error, and may not
-# return a name twice.
+# with small and large buffers. The listing has to end in EIO, and may not
+# return a name twice. Then take all names out of a leaf in the middle: the
+# listing has every other name and no error.
 #
 # Example:
 #   CLUSTERS=4096 tests/run_guest_script.sh BUILD WORK tests/ntfs_readdir_error.sh
@@ -84,7 +85,7 @@ for what, pos in [("nothing", None), *victims]:
         if pos is None:
             ok = not err and len(names) == files + 2 and not dup
         else:
-            ok = err and len(names) < files + 2 and not dup
+            ok = err == 5 and len(names) < files + 2 and not dup
         if not ok:
             bad += 1
         print(f"{'ok' if ok else 'FAIL'}: damaged {what} at {pos}, buffer {size}: "
@@ -94,6 +95,33 @@ for what, pos in [("nothing", None), *victims]:
         with open(img, "r+b") as f:
             f.seek(pos)
             f.write(b"INDX")
+
+# An empty leaf: the end entry comes first, and the names after it are gone.
+pos = leaves[len(leaves) // 2]
+with open(img, "r+b") as f:
+    f.seek(pos)
+    old = f.read(4096)
+    first, end = struct.unpack_from("<II", old, 0x18)
+    lost, at = 0, 0x18 + first
+    while not old[at + 12] & 2:
+        lost += 1
+        at += struct.unpack_from("<H", old, at + 8)[0]
+    new = bytearray(old)
+    struct.pack_into("<I", new, 0x1c, first + 16)
+    struct.pack_into("<QHHI", new, 0x18 + first, 0, 16, 0, 2)
+    f.seek(pos)
+    f.write(new)
+mount("loop,ro")
+for size in 1000, 4096, 32768, 1 << 21:
+    names, err = listing(f"{mnt}/d", size)
+    ok = not err and len(names) == len(set(names)) == files + 2 - lost and lost
+    bad += not ok
+    print(f"{'ok' if ok else 'FAIL'}: empty leaf at {pos}, buffer {size}: {len(names)} names, "
+          f"{files + 2 - lost} expected, error {err}")
+subprocess.run(["umount", mnt], check=True)
+with open(img, "r+b") as f:
+    f.seek(pos)
+    f.write(old)
 print(f"done: {bad} bad")
 PY
 for cs in $CLUSTERS; do
