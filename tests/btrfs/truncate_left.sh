@@ -10,7 +10,7 @@
 #   closed   write the first 8 KiB, close the file, sync, and drop the inode from
 #            memory: the size must stay 20000,
 #   path     truncate by path with the file closed, drop the inode from memory and
-#            extend the file: no kernel so far handles this, so it is KNOWN,
+#            extend the file,
 #   falloc   fallocate() the first 64 KiB (this one truncates to 16384 bytes: the
 #            write of a partial last block splits the old extent at EOF), or
 #   partial  extend the file to 32 KiB, drop the inode from memory, fsync the
@@ -166,9 +166,6 @@ sh(f"umount {m}")
 bad = 0
 for (feat, how, kind), ns in res.items():
     b = "BAD" in kind or "check:" in kind
-    if b and how == "path":
-        print(f"KNOWN L {feat} {how}: {kind.replace('BAD ', '')} (nth {ns})")
-        continue
     bad += b * len(ns)
     print(f"{'BAD' if b else 'RESULT'} L {feat} {how}: {kind} (nth {ns})")
 print(f"RESULT L: bad={bad}, failure reached: {hit}")
