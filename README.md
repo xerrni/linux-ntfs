@@ -129,6 +129,7 @@ its usage with `--help`.
 | ntfs_damaged_mft_runlist | a volume whose $MFT cannot be mapped completely does not mount |
 | ntfs_readdir_error | reading a directory with a damaged index block ends in an error, not as if the directory were complete |
 | ntfs_readdir_user_buffer | getdents() into a mapping of a file in the same directory does not deadlock with fsync() of that file; a directory reads completely with any buffer size, from saved positions, and while the next names are deleted |
+| ntfs_compressed_gap | a write past the initialized size of a compressed file leaves zeroes before it, whatever the clusters there hold; a small resident compressed file gets one compression block of allocated size, not 4 GiB |
 | ntfs_compressed_xattr_race | compressed writes hold mrec_lock while they replace the attribute list that getxattr() in other processes walks (KASAN) |
 | truncate_shrink_failure | a shrinking truncate that fails part way (injected ENOMEM in the shrink) leaves a file that loads after a remount, with the old or the new size and its data below the new size |
 | delalloc_tail_zero_failure | a short buffered write whose zeroing of the rest of its cluster fails (injected ENOMEM) makes the next fsync() fail |

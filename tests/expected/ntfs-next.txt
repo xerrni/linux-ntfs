@@ -105,3 +105,8 @@ ntfs_compressed_reread fail
 # ntfs_damaged_mft_runlist: a highest VCN of 0 hides that the mapping pairs of
 # $MFT end too early.
 ntfs_damaged_mft_runlist fail
+
+# ntfs_compressed_gap: old data shows up before a write past the initialized
+# size of a compressed file, and a small compressed file gets an allocated size
+# of 4 GiB.
+ntfs_compressed_gap fail
