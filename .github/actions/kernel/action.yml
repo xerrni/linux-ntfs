@@ -83,11 +83,42 @@ runs:
     - name: KVM
       shell: bash
       run: test -w /dev/kvm && ls -l /dev/kvm
-    - name: ntfsprogs-plus (ntfsck and ntfsinfo; mkntfs comes from ntfs-3g)
+    # The three tool trees below, built, for one state of their sources.
+    # Without it, every test job cloned and built them, and a run lost a
+    # shard when one clone failed (2026-12-22).
+    - name: Version of the tools
       if: inputs.tools == 'true'
+      id: tools
       shell: bash
       run: |
-        git clone -q --depth 1 https://github.com/ntfsprogs-plus/ntfsprogs-plus.git "$RUNNER_TEMP/ntfsprogs-plus"
+        for try in 1 2 3 4; do
+          plus=$(git ls-remote https://github.com/ntfsprogs-plus/ntfsprogs-plus.git HEAD | cut -c1-12)
+          [ -z "$plus" ] || break
+          sleep 20
+        done
+        [ -n "$plus" ] || { echo "cannot reach the ntfsprogs-plus repository"; exit 1; }
+        own=$(cat .github/actions/kernel/action.yml fstests/base fstests/patches/*.patch | sha256sum | cut -c1-12)
+        echo "key=tools-$plus-$own" >> "$GITHUB_OUTPUT"
+        echo "plus=$plus (try $try)"
+    - name: Built tools
+      if: inputs.tools == 'true'
+      id: tools-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ${{ runner.temp }}/ntfsprogs-plus-root
+          ${{ runner.temp }}/xfstests
+          ${{ runner.temp }}/fstests
+        key: ${{ steps.tools.outputs.key }}-${{ inputs.distro }}
+    - name: ntfsprogs-plus (ntfsck and ntfsinfo; mkntfs comes from ntfs-3g)
+      if: inputs.tools == 'true' && steps.tools-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        for try in 1 2 3 4; do
+          rm -rf "$RUNNER_TEMP/ntfsprogs-plus"
+          git clone -q --depth 1 https://github.com/ntfsprogs-plus/ntfsprogs-plus.git "$RUNNER_TEMP/ntfsprogs-plus" && break
+          sleep $((try * 20))
+        done
         cd "$RUNNER_TEMP/ntfsprogs-plus"
         ./autogen.sh > /dev/null
         ./configure -q --prefix="$RUNNER_TEMP/ntfsprogs-plus-root"
@@ -97,33 +128,55 @@ runs:
     # needs the xfsprogs, acl and uuid headers. A release tag, so that a
     # change in fsx shows up as a change here.
     - name: fsx (xfstests)
-      if: inputs.tools == 'true'
+      if: inputs.tools == 'true' && steps.tools-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        git clone -q --depth 1 --branch v2026.11.10 \
-          https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git "$RUNNER_TEMP/xfstests"
+        for try in 1 2 3 4; do
+          rm -rf "$RUNNER_TEMP/xfstests"
+          git clone -q --depth 1 --branch v2026.11.10 \
+            https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git "$RUNNER_TEMP/xfstests" && break
+          sleep $((try * 20))
+        done
         cd "$RUNNER_TEMP/xfstests"
         make configure > /dev/null
         ./configure -q
         make -s -C lib
         make -s -C ltp fsx
         test -x ltp/fsx
-        echo "XFSTESTS=$RUNNER_TEMP/xfstests" >> "$GITHUB_ENV"
     # the whole tree, for tests/fstests_batch.sh: the commit in fstests/base
     # with the fstests/patches series (tests not merged upstream yet) on top
     - name: fstests (xfstests with fstests/patches)
-      if: inputs.tools == 'true'
+      if: inputs.tools == 'true' && steps.tools-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         git init -q "$RUNNER_TEMP/fstests"
         cd "$RUNNER_TEMP/fstests"
-        git fetch -q --depth 1 https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git \
-          "$(cat "$GITHUB_WORKSPACE/fstests/base")"
+        for try in 1 2 3 4; do
+          git fetch -q --depth 1 https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git \
+            "$(cat "$GITHUB_WORKSPACE/fstests/base")" && break
+          sleep $((try * 20))
+        done
         git checkout -q FETCH_HEAD
         git -c user.name=ci -c user.email=ci@localhost am -q "$GITHUB_WORKSPACE"/fstests/patches/*.patch
         git log --oneline -n 8
         make -s -j"$(nproc)" > make.log 2>&1 || { tail -n 40 make.log; exit 1; }
         test -x check && test -d src
+    # another shard may save the same key first: that is only a warning
+    - name: Save the built tools
+      if: inputs.tools == 'true' && steps.tools-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ${{ runner.temp }}/ntfsprogs-plus-root
+          ${{ runner.temp }}/xfstests
+          ${{ runner.temp }}/fstests
+        key: ${{ steps.tools.outputs.key }}-${{ inputs.distro }}
+    - name: Where the tools are
+      if: inputs.tools == 'true'
+      shell: bash
+      run: |
+        test -x "$RUNNER_TEMP/ntfsprogs-plus-root/sbin/ntfsck"
+        echo "XFSTESTS=$RUNNER_TEMP/xfstests" >> "$GITHUB_ENV"
         echo "FSTESTS=$RUNNER_TEMP/fstests" >> "$GITHUB_ENV"
     # the users fstests' permission and quota tests run as; the guest reads
     # the runner's /etc/passwd
