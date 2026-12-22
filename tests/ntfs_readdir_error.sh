@@ -14,6 +14,9 @@
 # listing has every other name and no error.  Last, link 23 blocks so that each
 # points to the next one twice, with names that are not shown: the listing has
 # to end in EIO at once, and not after four million visits of the last block.
+# Two more: every entry above the leaves points to the same leaf, first with its
+# names and then with names that are not shown. These listings have to end soon,
+# return no name for ever, and put at most one line for each in the log.
 #
 # Example:
 #   CLUSTERS=4096 tests/run_guest_script.sh BUILD WORK tests/ntfs_readdir_error.sh
@@ -147,6 +150,26 @@ def block(old, vcn, child):
     return new
 
 
+def point_nodes(f, vcn):
+    """Let every child pointer of the nodes go to block @vcn."""
+    for node in nodes:
+        n = bytearray(saved[node])
+        at = 0x18 + struct.unpack_from("<I", n, 0x18)[0]
+        while True:
+            size, _, flags = struct.unpack_from("<HHH", n, at + 8)
+            struct.pack_into("<Q", n, at + size - 8, vcn)
+            if flags & 2:
+                break
+            at += size
+        f.seek(node)
+        f.write(n)
+
+
+def log_lines():
+    out = subprocess.run(["dmesg"], capture_output=True, text=True, errors="replace").stdout
+    return sum("Index of directory inode" in line for line in out.split("\n"))
+
+
 with open(img, "r+b") as f:
     saved = {}
     for p in (*leaves, *nodes):
@@ -158,18 +181,7 @@ with open(img, "r+b") as f:
     for i, (p, d) in enumerate(zip(chain, data)):
         f.seek(p)
         f.write(block(d, vcns[i], vcns[i + 1] if i + 1 < len(chain) else None))
-    # every child pointer of the nodes goes to the start of the chain
-    for node in nodes:
-        n = bytearray(saved[node])
-        at = 0x18 + struct.unpack_from("<I", n, 0x18)[0]
-        while True:
-            size, _, flags = struct.unpack_from("<HHH", n, at + 8)
-            struct.pack_into("<Q", n, at + size - 8, vcns[0])
-            if flags & 2:
-                break
-            at += size
-        f.seek(node)
-        f.write(n)
+    point_nodes(f, vcns[0])
 mount("loop,ro")
 t = time.time()
 names, err = listing(f"{mnt}/d", 32768)
@@ -182,6 +194,36 @@ with open(img, "r+b") as f:
     for p, d in saved.items():
         f.seek(p)
         f.write(d)
+for hidden in False, True:
+    p = leaves[len(leaves) // 2]
+    shared = bytearray(saved[p])
+    at = 0x18 + struct.unpack_from("<I", shared, 0x18)[0]
+    inside = 0
+    while not shared[at + 12] & 2:
+        inside += 1
+        if hidden:
+            shared[at + 0x10 + 0x41] = 2
+        at += struct.unpack_from("<H", shared, at + 8)[0]
+    with open(img, "r+b") as f:
+        f.seek(p)
+        f.write(shared)
+        point_nodes(f, struct.unpack_from("<Q", shared, 0x10)[0])
+    mount("loop,ro")
+    for size in 1000, 4096, 32768:
+        before, t = log_lines(), time.time()
+        names, err = listing(f"{mnt}/d", size)
+        t = time.time() - t
+        lines = log_lines() - before
+        ok = t < 2 and lines <= 1 and err in (0, 5) and len(names) <= 2 * files
+        bad += not ok
+        print(f"{'ok' if ok else 'FAIL'}: one leaf of {inside} names{' that are hidden' if hidden else ''} "
+              f"below all nodes, buffer {size}: {len(names)} names, {len(names) - len(set(names))} twice, "
+              f"error {err}, {t:.2f} s, {lines} log lines")
+    subprocess.run(["umount", mnt], check=True)
+    with open(img, "r+b") as f:
+        for q, d in saved.items():
+            f.seek(q)
+            f.write(d)
 print(f"done: {bad} bad")
 PY
 for cs in $CLUSTERS; do
