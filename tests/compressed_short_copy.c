@@ -3,13 +3,15 @@
  * Overwrite a compression block with a write whose source loses its second
  * half between the kernel's check of the source and the copy.
  *
- * Usage: compressed_short_copy FILE BLOCK_SIZE SECONDS
+ * Usage: compressed_short_copy FILE BLOCK_SIZE SECONDS DEVICE
  *
  * FILE holds one block of 'O'.  One thread makes the second half of the source
  * unreadable at a moment that moves through the write call, round by round.
  * When the copy stops early, the write returns a short count or an error.  The
  * part of the block that it did not reach must still be 'O'.  Pages of the
  * block are dropped from the cache first, so that the kernel gets new ones.
+ * Those of DEVICE, which holds the file system, are dropped too: compressed
+ * reads may find old data there (tests/ntfs_compressed_reread.sh).
  *
  * Prints the number of rounds, of short writes and of rounds with wrong data.
  * Exits with 1 if there were any of the last kind, 2 on an error.
@@ -52,6 +54,13 @@ static void *cutter(void *arg)
 	}
 }
 
+static void drop(int fd, int dev)
+{
+	if (posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) ||
+	    posix_fadvise(dev, 0, 0, POSIX_FADV_DONTNEED))
+		errx(2, "fadvise");
+}
+
 static double now(void)
 {
 	struct timespec t;
@@ -67,14 +76,17 @@ int main(int argc, char **argv)
 	unsigned int seed = 1;
 	pthread_t t;
 	double end;
-	int fd;
+	int fd, dev;
 
-	if (argc != 4)
-		errx(2, "usage: compressed_short_copy FILE BLOCK_SIZE SECONDS");
+	if (argc != 5)
+		errx(2, "usage: compressed_short_copy FILE BLOCK_SIZE SECONDS DEVICE");
 	size = strtoul(argv[2], NULL, 0);
 	fd = open(argv[1], O_RDWR);
 	if (fd < 0)
 		err(2, "%s", argv[1]);
+	dev = open(argv[4], O_RDONLY);
+	if (dev < 0)
+		err(2, "%s", argv[4]);
 	src = mmap(NULL, size, PROT_READ | PROT_WRITE,
 		   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	old = malloc(size);
@@ -95,8 +107,7 @@ int main(int argc, char **argv)
 		rounds++;
 		if (pwrite(fd, old, size, 0) != (ssize_t)size || fsync(fd))
 			err(2, "restore");
-		if (posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED))
-			errx(2, "fadvise");
+		drop(fd, dev);
 		delay = rand_r(&seed) % max_delay;
 		atomic_store(&go, rounds);
 		n = pwrite(fd, src, size, 0);
@@ -133,7 +144,7 @@ int main(int argc, char **argv)
 				bad++;
 				break;
 			}
-			posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+			drop(fd, dev);
 		}
 	}
 	atomic_store(&go, -1);

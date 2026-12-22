@@ -93,5 +93,6 @@ ntfs_readdir_error fail
 compressed_short_copy fail
 
 # ntfs_compressed_reread: compressed clusters are read through the page cache of
-# the block device, which the writes bypass.
+# the block device, which the writes bypass. Fixed by Baolin Liu's "ntfs: read
+# compression units without the block device page cache".
 ntfs_compressed_reread fail

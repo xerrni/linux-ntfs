@@ -29,7 +29,7 @@ for cs in ${COMP_CLUSTERS:-4096}; do
 	compress "$M/f" || fail "$tag setfattr"
 	# not with ">": a compressed file cannot be truncated
 	head -c $block /dev/zero | tr '\0' O | dd of="$M/f" bs=$block iflag=fullblock conv=notrunc status=none
-	if timeout 60 "$BIN" "$M/f" $block "${SECS:-8}"; then
+	if timeout 60 "$BIN" "$M/f" $block "${SECS:-8}" "$(findmnt -no SOURCE "$M")"; then
 		echo "PASS: $tag"
 	else
 		fail "$tag"
