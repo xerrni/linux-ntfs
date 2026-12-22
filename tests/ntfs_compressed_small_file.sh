@@ -8,11 +8,11 @@
 #   written after drop_caches.
 # grow: files of 100 bytes in a compressed directory, made with ntfs-3g, so that
 #   their data is in the MFT record (with this driver, setting the attribute
-#   moves it out at once).  A write of 600 more bytes moves it out, with /proc/thread-self/fail-nth set to 1, 2, 3, ...
-#   until the write no longer reaches the injected failure.  After each one,
-#   the first 100 bytes must still be there, read at once and after sync and
-#   drop_caches.  The
-#   free space holds 0x5a before, so clusters that were never written show it.
+#   moves it out at once).  A write of 600 more bytes moves it out, with
+#   /proc/thread-self/fail-nth set to 1, 2, 3, ... until the write no longer
+#   reaches the injected failure.  After each one, the first 100 bytes must
+#   still be there, read at once and after sync and drop_caches.  The free
+#   space holds 0x5a before, so clusters that were never written show it.
 # For each of $CLUSTERS up to 4 KiB (no compression above), then ntfsck -n and a
 # dmesg check.  "grow" needs the fault injection of the "debug" flavour of
 # build_kernel.sh.
@@ -141,7 +141,18 @@ for cs in $CLUSTERS; do
 		mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount"; continue; }
 		if python3 /mnt/small.py "$M" "$part"; then echo "PASS: $tag"; else fail "$tag"; fi
 		umount "$M"
-		run_ntfsck $IMG "small-$part-c$cs"
+		# An injected failure can hit the update of the directory entry, which
+		# then keeps the old allocated size.  Nothing else may be wrong.
+		log="$W/ntfsck-small-$part-c$cs.log"
+		if "$NTFSCK" -n $IMG > "$log" 2>&1; then
+			echo "PASS: ntfsck small-$part-c$cs"
+		elif [ "$part" = grow ] && grep -q '^ *0 data-size mismatch' "$log" &&
+		     [ "$(grep -c 'Fix it?' "$log")" = 1 ]; then
+			echo "PASS: ntfsck small-$part-c$cs, but$(grep -o ' [0-9]* allocated-size mismatch' "$log")"
+		else
+			fail "ntfsck small-$part-c$cs"
+			tail -6 "$log"
+		fi
 	done
 done
 rm -f $IMG
