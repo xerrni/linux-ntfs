@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Compile every commit of a kernel series on its own and report what each one
 # adds: gcc and clang warnings and errors, sparse, checkpatch
 # (vm/check_patches.sh). Run it before a series is sent.
