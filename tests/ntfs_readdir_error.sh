@@ -11,7 +11,9 @@
 # clear the block's magic, mount the volume read-only and list the directory
 # with small and large buffers. The listing has to end in EIO, and may not
 # return a name twice. Then take all names out of a leaf in the middle: the
-# listing has every other name and no error.
+# listing has every other name and no error.  Last, link 23 blocks so that each
+# points to the next one twice, with names that are not shown: the listing has
+# to end in EIO at once, and not after four million visits of the last block.
 #
 # Example:
 #   CLUSTERS=4096 tests/run_guest_script.sh BUILD WORK tests/ntfs_readdir_error.sh
@@ -19,7 +21,7 @@
 mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
 IMG=/mnt/rderr.img
 cat > /mnt/rderr.py <<'PY'
-import ctypes, mmap, os, struct, subprocess, sys
+import ctypes, mmap, os, struct, subprocess, sys, time
 img, mnt, files = sys.argv[1], sys.argv[2], int(sys.argv[3])
 libc = ctypes.CDLL(None, use_errno=True)
 libc.syscall.restype = ctypes.c_long
@@ -122,6 +124,62 @@ subprocess.run(["umount", mnt], check=True)
 with open(img, "r+b") as f:
     f.seek(pos)
     f.write(old)
+
+def block(old, vcn, child):
+    """@old with one entry and the end entry, both pointing to @child (or none)."""
+    first = struct.unpack_from("<I", old, 0x18)[0]
+    ent = bytearray(old[0x18 + first:0x18 + first + struct.unpack_from("<H", old, 0x20 + first)[0]])
+    new = bytearray(old)
+    if ent[12] & 1:
+        raise SystemExit("FAIL: a leaf has a child")
+    ent[0x10 + 0x41] = 2                            # a DOS name is not shown
+    tail = struct.pack("<QHHI", 0, 16, 0, 2)
+    if child is not None:
+        ent += struct.pack("<Q", child)
+        struct.pack_into("<HHH", ent, 8, len(ent), struct.unpack_from("<H", ent, 10)[0], 1)
+        tail = struct.pack("<QHHIQ", 0, 24, 0, 3, child)
+    body = bytes(ent) + tail
+    new[0x18 + first:0x18 + first + len(body)] = body
+    struct.pack_into("<I", new, 0x1c, first + len(body))
+    new[0x24] = child is not None
+    return new
+
+
+with open(img, "r+b") as f:
+    saved = {}
+    for p in (*leaves, *nodes):
+        f.seek(p)
+        saved[p] = f.read(4096)
+    chain = leaves[:23]
+    data = [saved[p] for p in chain]
+    vcns = [struct.unpack_from("<Q", d, 0x10)[0] for d in data]
+    for i, (p, d) in enumerate(zip(chain, data)):
+        f.seek(p)
+        f.write(block(d, vcns[i], vcns[i + 1] if i + 1 < len(chain) else None))
+    # every child pointer of the nodes goes to the start of the chain
+    for node in nodes:
+        n = bytearray(saved[node])
+        at = 0x18 + struct.unpack_from("<I", n, 0x18)[0]
+        while True:
+            size, _, flags = struct.unpack_from("<HHH", n, at + 8)
+            struct.pack_into("<Q", n, at + size - 8, vcns[0])
+            if flags & 2:
+                break
+            at += size
+        f.seek(node)
+        f.write(n)
+mount("loop,ro")
+t = time.time()
+names, err = listing(f"{mnt}/d", 32768)
+t = time.time() - t
+ok = err == 5 and t < 2
+bad += not ok
+print(f"{'ok' if ok else 'FAIL'}: 23 blocks linked twice: {len(names)} names, error {err}, {t:.2f} s")
+subprocess.run(["umount", mnt], check=True)
+with open(img, "r+b") as f:
+    for p, d in saved.items():
+        f.seek(p)
+        f.write(d)
 print(f"done: {bad} bad")
 PY
 for cs in $CLUSTERS; do
