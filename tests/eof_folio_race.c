@@ -17,6 +17,10 @@
  *   stream    the NTFS_IOC_STREAM_WRITE ioctl writes 16 bytes at WPOS of
  *             the named stream "s", and the file mapped and checked is
  *             DIR/race:s (needs the mount option streams_interface=windows)
+ *   direct    an O_DIRECT pwrite() of 1024 bytes at the old end of file, for
+ *             which LAYOUT is ignored: OLD 1024, JUNK 1500, GAP 100. JUNK is
+ *             in the range of the write and must be 'W' afterwards, also when
+ *             the page is read from disk again.
  * MODE says which mapping the second store goes through:
  *   twomap    B: the store faults into ->page_mkwrite()
  *   onemap    A: its PTE is writable unless the kernel write-protected it
@@ -66,6 +70,7 @@ struct ntfs_stream {
 #define WLEN 16
 static int OLD = 1000, JUNK = 2000, GAP = 1500, WPOS = 3072;
 
+static char dbuf[1024] __attribute__((aligned(4096)));
 static int fd;
 static char *store_map;
 static atomic_int round_go, ready, done;
@@ -114,6 +119,8 @@ static int extend(const char *op, int bfd, struct ntfs_stream *req)
 		return ftruncate(fd, WPOS + WLEN);
 	if (!strcmp(op, "falloc"))
 		return fallocate(fd, 0, WPOS, WLEN);
+	if (!strcmp(op, "direct"))
+		return pwrite(bfd, dbuf, 1024, WPOS) == 1024 ? 0 : -1;
 	if (!strcmp(op, "stream"))
 		return ioctl(bfd, NTFS_IOC_STREAM_WRITE, req) ||
 		       req->bytes_returned != WLEN ? -1 : 0;
@@ -123,7 +130,7 @@ static int extend(const char *op, int bfd, struct ntfs_stream *req)
 int main(int argc, char **argv)
 {
 	char path[4096], spath[4096], old[4096], c, j;
-	int rounds = 0, stale = 0, lost = 0, twomap, stream, bfd = -1;
+	int rounds = 0, stale = 0, lost = 0, twomap, stream, direct, bfd = -1;
 	const char *op, *layout;
 	struct ntfs_stream *req;
 	pthread_t t;
@@ -137,7 +144,11 @@ int main(int argc, char **argv)
 	twomap = !strcmp(argv[3], "twomap");
 	layout = argv[4];
 	stream = !strcmp(op, "stream");
-	if (!strcmp(layout, "sector")) {
+	direct = !strcmp(op, "direct");
+	memset(dbuf, 'W', sizeof(dbuf));
+	if (direct) {
+		OLD = 1024; JUNK = 1500; GAP = 100; WPOS = 1024;
+	} else if (!strcmp(layout, "sector")) {
 		JUNK = 1004; GAP = 1006; WPOS = 1008;
 	} else if (!strcmp(layout, "pageedge")) {
 		OLD = 3700; JUNK = 3900; GAP = 3800; WPOS = 4000;
@@ -171,6 +182,12 @@ int main(int argc, char **argv)
 		fd = open(stream ? spath : path, O_RDWR | O_CREAT, 0644);
 		if (fd < 0 || pwrite(fd, old, OLD, 0) != OLD)
 			return perror("setup"), 2;
+		if (direct) {
+			fsync(fd);
+			bfd = open(path, O_WRONLY | O_DIRECT);
+			if (bfd < 0)
+				return perror("open direct"), 2;
+		}
 		a = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 		b = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 		if (a == MAP_FAILED || b == MAP_FAILED)
@@ -190,8 +207,16 @@ int main(int argc, char **argv)
 		rounds++;
 		if (pread(fd, &c, 1, GAP) != 1 || pread(fd, &j, 1, JUNK) != 1)
 			return perror("pread"), 2;
-		stale += j != 0;
+		stale += j != (direct ? 'W' : 0);
 		lost += c != 'S';
+		if (direct) {
+			fsync(fd);
+			posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+			if (pread(fd, &c, 1, GAP) != 1 || pread(fd, &j, 1, JUNK) != 1)
+				return perror("pread again"), 2;
+			stale += j != 'W';
+			lost += c != 'S';
+		}
 		close(fd);
 		if (bfd >= 0)
 			close(bfd);

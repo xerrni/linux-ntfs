@@ -3,7 +3,7 @@
 # mapping, made once an extension of the file is visible, must survive, and
 # bytes stored past the old end of file before it must not become file data
 # (see eof_folio_race.c). The extension is a write, a truncate up,
-# fallocate() or the stream write ioctl; the store goes through a mapping
+# fallocate(), the stream write ioctl or a direct write; the store goes through a mapping
 # with a read-only or a writable PTE; the old end of file and the
 # extension sit in three places in the page. ntfs-next loses the store in
 # almost every round of the writable-PTE cases. For each of $CLUSTERS: a
@@ -28,6 +28,10 @@ for cs in $CLUSTERS; do
 				[ "${PIPESTATUS[0]}" -le 1 ] || fail "$tag $op $mode $layout: helper error"
 			done
 		done
+	done
+	for mode in twomap onemap; do
+		"$BIN" "$M" direct $mode mid "${RACE_SECONDS:-1}" | sed "s/eof folio race/$tag/"
+		[ "${PIPESTATUS[0]}" -le 1 ] || fail "$tag direct $mode: helper error"
 	done
 	umount "$M"
 	run_ntfsck $IMG "eof-folio-race-c$cs"

@@ -134,6 +134,15 @@ def par_write(t):           # 18: cluster_count_lock with four writers
 
 @case
 def overwrite_faults(t):    # 9: invalidate_lock against page faults
+    overwrite(t, 65536, 0)
+
+
+@case
+def overwrite_unaligned(t):     # 9: the same for a part of a cluster
+    overwrite(t, 4096 if CS > 4096 else 512, 512 if CS <= 4096 else 4096)
+
+
+def overwrite(t, bs, at):
     size = 64 * MIB
     fd, _ = fresh("ov", size, data=True)
     m = mmap.mmap(fd, size, prot=mmap.PROT_READ)
@@ -150,7 +159,7 @@ def overwrite_faults(t):    # 9: invalidate_lock against page faults
                     k += 1
                     cnt[8 * i:8 * i + 8] = k.to_bytes(8, "little")
         pids.append(pid)
-    b = os.urandom(65536)
+    b = os.urandom(bs)
 
     def faults():
         return sum(int.from_bytes(cnt[8 * i:8 * i + 8], "little") for i in range(2))
@@ -161,7 +170,7 @@ def overwrite_faults(t):    # 9: invalidate_lock against page faults
     n = 0
     for _ in range(16):
         for o in range(0, size, 65536):
-            assert os.pwrite(fd, b, o) == 65536
+            assert os.pwrite(fd, b, o + at) == bs
             n += 1
     t.stop(n)
     f1 = faults()
@@ -321,6 +330,60 @@ def dio_prealloc_512(t):    # 17: small direct writes into fallocated space
 
 
 @case
+def buf_prealloc_4k(t):     # 17: buffered appends into fallocated space
+    fd, _ = fresh("bp")
+    os.posix_fallocate(fd, 0, 64 * MIB)
+    os.fsync(fd)
+    t.start()
+    n = seq(fd, 64 * MIB, 4096)
+    os.fsync(fd)
+    t.stop(n)
+    os.close(fd)
+
+
+@case
+def dio_over_dirty(t):      # 17: a direct write that flushes dirty pages first
+    fd, p = fresh("dd", 16 * MIB)
+    dfd = os.open(p, os.O_WRONLY | os.O_DIRECT)
+    b = aligned(16 * MIB)
+    t.start()
+    for _ in range(8):
+        os.ftruncate(fd, 0)
+        os.ftruncate(fd, 16 * MIB)
+        seq(fd, 8 * MIB, MIB)
+        assert os.pwrite(dfd, b, 0) == 16 * MIB
+    t.stop(8)
+    os.close(dfd)
+    os.close(fd)
+
+
+@case
+def par_dio_overwrite(t):   # 16: size_lock at every completion
+    fd, p = fresh("pd", 64 * MIB, data=True)
+    os.close(fd)
+    gate = mmap.mmap(-1, 4096)
+    pids = []
+    for i in range(4):
+        pid = os.fork()
+        if not pid:
+            f = os.open(p, os.O_WRONLY | os.O_DIRECT)
+            b = memoryview(aligned(4096))[:4096]
+            while not gate[0]:
+                pass
+            for k in range(8000):
+                if os.pwrite(f, b, (k % 4000 * 4 + i) * 4096) != 4096:
+                    os._exit(1)
+            os._exit(0)
+        pids.append(pid)
+    time.sleep(0.05)
+    t.start()
+    gate[0] = 1
+    for pid in pids:
+        assert os.waitpid(pid, 0)[1] == 0
+    t.stop(32000)
+
+
+@case
 def dio_cross_eof(t):       # 16: a direct write that starts below i_size
     fds = []
     for i in range(16):
@@ -385,6 +448,51 @@ def evict_runs(t):          # 6: the scan of the runlist at eviction
     with open("/proc/sys/vm/drop_caches", "w") as f:
         f.write("2")
     t.stop(1)
+
+
+@case
+def evict_many(t):          # 6: the same for many small files
+    os.mkdir(f"{M}/many")
+    b = os.urandom(CS)
+    for i in range(4000):
+        fd = os.open(f"{M}/many/{i}", os.O_RDWR | os.O_CREAT)
+        os.pwrite(fd, b, 0)
+        os.close(fd)
+    drop()
+    for i in range(4000):
+        fd = os.open(f"{M}/many/{i}", os.O_RDONLY)
+        os.pread(fd, 1, 0)      # maps the runlist
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        os.close(fd)
+    before = int(open("/proc/sys/fs/inode-nr").read().split()[0])
+    t.start()
+    with open("/proc/sys/vm/drop_caches", "w") as f:
+        f.write("2")
+    t.stop(4000)
+    assert before - int(open("/proc/sys/fs/inode-nr").read().split()[0]) > 3000
+    for i in range(4000):
+        os.unlink(f"{M}/many/{i}")
+    os.rmdir(f"{M}/many")
+
+
+@case
+def short_write_frag(t):    # 8: short writes behind many extents
+    fd, _ = fragment("sf", NEXT)
+    base = 2 * (NEXT + 1) * CS
+    base += -base % 65536
+    os.ftruncate(fd, base + 1001 * 65536)
+    os.fsync(fd)
+    m = mmap.mmap(-1, 3 * 4096)
+    addr = ctypes.addressof(ctypes.c_char.from_buffer(m))
+    libc.mprotect(ctypes.c_void_p(addr + 4096), 4096, 0)
+    libc.pwrite.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_long]
+    libc.pwrite.restype = ctypes.c_ssize_t
+    t.start()
+    for i in range(1000):
+        assert libc.pwrite(fd, addr, 65536, base + i * 65536) == 4096
+    t.stop(1000)
+    libc.mprotect(ctypes.c_void_p(addr + 4096), 4096, 3)
+    os.close(fd)
 
 
 class Iovec(ctypes.Structure):
