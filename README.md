@@ -124,6 +124,8 @@ its usage with `--help`.
 | ntfs_falloc_zero_failure | a fallocate() whose zeroing fails (dm-flakey write errors) leaves the hole reading as zeroes, not the old contents of the new clusters |
 | ntfs_compressed_past_2g | a write to part of a compression block at and past 2 GiB keeps the rest of the block |
 | old_version_hole | a hole on an NTFS 1.2 volume survives a rewrite of the mapping pairs (LCN -1 on disk) |
+| memory_failure_stale | a memory error in a dirty page of a new cluster does not show what the cluster held before; KNOWN when the cluster was allocated already |
+| too_many_clusters | a volume with 2^32 clusters or more does not mount |
 | insert_range_overflow | FALLOC_FL_INSERT_RANGE of almost LLONG_MAX bytes keeps the zeroing of a delalloc cluster before it that is dirty only in part |
 | ntfs_compressed_small_file | a store through a mapping older than the compressed flag is refused, and a failed write (injected ENOMEM) that moves a small compressed file out of its MFT record keeps the old data |
 | ntfs_compressed_short_alloc | a file with a few clusters allocated by fallocate() cannot be compressed, or takes compressed writes without damage |
