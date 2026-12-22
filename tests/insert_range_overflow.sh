@@ -20,6 +20,9 @@ f, cs = sys.argv[1], int(sys.argv[2])
 fd = os.open(f, os.O_RDWR | os.O_CREAT, 0o644)
 os.ftruncate(fd, 8 * cs)
 m = mmap.mmap(fd, 8 * cs)
+# mmap() zeroes the part of the file it maps, so let the file grow after it
+os.ftruncate(fd, 0)
+os.ftruncate(fd, 8 * cs)
 os.pwrite(fd, b"a" * 512, 0)
 m[cs] = 1
 os.pwrite(fd, b"b" * 512, 4 * cs)
