@@ -18,7 +18,9 @@
 # 4. hidden: a directory where most files are hidden, mounted with nohidden,
 #    lists only the others, however large the buffer is.
 # 5. unsorted: in a damaged index, where a third of the names are the same, one
-#    call with a large buffer returns no name twice from the same position.
+#    call with a large buffer ends. It may return some of these names again, as
+#    a lookup of the name to continue from can find an earlier one, but not
+#    go round until the buffer is full.
 # Then ntfsck -n and a dmesg check.  STEPS runs only some of them.
 #
 # Example:
@@ -157,7 +159,7 @@ if what in ("fill", "unsorted"):
     fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
     n = getdents(fd, ctypes.addressof(buf), size)    # before buf.raw copies the buffer
     got = parse(buf.raw[:n])
-    if len(got) > files + 2 or len(got) < files // 3:
+    if len(got) > 2 * files or len(got) < files // 3:
         print(f"FAIL: one call returned {len(got)} names, the index has {files + 2}")
     print(f"unsorted: {len(got)} names")
     sys.exit()
