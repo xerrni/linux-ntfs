@@ -1,0 +1,71 @@
+# Compile every commit of a kernel series on its own and report what each one
+# adds: gcc and clang warnings and errors, sparse, checkpatch
+# (vm/check_patches.sh). Run it before a series is sent.
+name: check patches
+
+run-name: "check patches: ${{ inputs.ref }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: Kernel git repository
+        default: https://github.com/xerrni/linux.git
+      ref:
+        description: Branch with the series
+        required: true
+      base:
+        description: Commit the series starts from (full id)
+        required: true
+      dirs:
+        description: Directories to compile, separated by spaces
+        default: fs/ntfs
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash  # also gives -o pipefail
+
+jobs:
+  check:
+    name: each commit
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc clang lld llvm make bc bison flex libelf-dev libssl-dev sparse
+      - name: Kernel
+        env:
+          REPO: ${{ inputs.repo }}
+          REF: ${{ inputs.ref }}
+          BASE: ${{ inputs.base }}
+        run: |
+          git init -q "$RUNNER_TEMP/linux"
+          cd "$RUNNER_TEMP/linux"
+          git fetch -q --depth=100 "$REPO" "$REF:tip"
+          git merge-base --is-ancestor "$BASE" tip
+          git checkout -q "$BASE"
+          make -s defconfig
+          scripts/config -e BLOCK -e NLS -e NTFS_FS -e NTFS_FS_POSIX_ACL -e NTFS_FS_WOF_COMPRESSION \
+            -m NTFS3_FS -e NTFS3_LZX_XPRESS -e NTFS3_FS_POSIX_ACL -e BTRFS_FS -e BTRFS_FS_POSIX_ACL -e DEBUG_INFO_NONE
+          make -s olddefconfig
+          grep -E 'CONFIG_(NTFS|BTRFS)' .config
+          cp .config "$RUNNER_TEMP/config"
+          make -s mrproper
+      - name: Check each commit
+        env:
+          BASE: ${{ inputs.base }}
+          DIRS: ${{ inputs.dirs }}
+        run: |
+          read -ra dirs <<< "$DIRS"
+          CHECK_CONFIG="$RUNNER_TEMP/config" CHECK_WORK="$RUNNER_TEMP/work" \
+            vm/check_patches.sh "$RUNNER_TEMP/linux" "$BASE" tip "${dirs[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: What the commits add
+        if: always()
+        run: |
+          find "$RUNNER_TEMP/work" -maxdepth 1 -name '*.new' -size +0 -print -exec cat {} \;
