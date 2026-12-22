@@ -53,3 +53,4 @@ ntfs_punch_hole_errors 721
 ntfs_compressed_past_2g 20
 ntfs_compressed_xattr_race 70
 ntfs_falloc_zero_failure 20
+ntfs_readdir_error 15

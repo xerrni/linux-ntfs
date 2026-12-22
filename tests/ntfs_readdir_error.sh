@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Guest script (run with run_guest_script.sh): reading a directory whose index
+# has a damaged block reports an error.
+#
+# ntfs_readdir() returned 0 when it could not read an index block, so the
+# directory looked shorter than it is, or empty, with nothing but a line in the
+# kernel log. "rm -r" or a backup then goes on without the missing names.
+#
+# Fill a directory with $FILES names (default 3000). Then, for the first, the
+# middle and the last leaf block of its index and for every block above them,
+# clear the block's magic, mount the volume read-only and list the directory
+# with small and large buffers. The listing has to end in an error, and may not
+# return a name twice.
+#
+# Example:
+#   CLUSTERS=4096 tests/run_guest_script.sh BUILD WORK tests/ntfs_readdir_error.sh
+. "$HARNESS/guest_lib.sh"
+mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
+IMG=/mnt/rderr.img
+cat > /mnt/rderr.py <<'PY'
+import ctypes, mmap, os, struct, subprocess, sys
+img, mnt, files = sys.argv[1], sys.argv[2], int(sys.argv[3])
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+
+
+def listing(d, size):
+    """The names, and the error that ended the listing (0 for its end)."""
+    buf = ctypes.create_string_buffer(size)
+    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    names = []
+    try:
+        while True:
+            n = libc.syscall(217, ctypes.c_int(fd), buf, ctypes.c_size_t(size))
+            if n <= 0:
+                return names, ctypes.get_errno() if n else 0
+            raw, i = buf.raw[:n], 0
+            while i < n:
+                reclen = struct.unpack_from("<H", raw, i + 16)[0]
+                names.append(raw[i + 19:i + reclen].split(b"\0")[0].decode())
+                i += reclen
+    finally:
+        os.close(fd)
+
+
+def mount(opts):
+    subprocess.run(["mount", "-i", "-t", "ntfs", "-o", opts, img, mnt], check=True)
+
+
+mount("loop")
+os.mkdir(f"{mnt}/d")
+for i in range(files):
+    open(f"{mnt}/d/n{i:05d}", "w").close()
+subprocess.run(["umount", mnt], check=True)
+
+# The blocks of the index of d hold its names; other directories are small.
+leaves, nodes = [], []
+with open(img, "r+b") as f:
+    m = mmap.mmap(f.fileno(), 0)
+    pos = m.find(b"INDX")
+    while pos >= 0:
+        if pos % 512 == 0:
+            used, _, flags = struct.unpack_from("<IIB", m, pos + 0x1c)
+            if m[pos:pos + 4096].find("n0".encode("utf-16-le")) >= 0:
+                (nodes if flags & 1 else leaves).append(pos)
+        pos = m.find(b"INDX", pos + 1)
+    m.close()
+print(f"index: {len(leaves)} leaves, {len(nodes)} nodes above them")
+bad = 0
+if len(leaves) < 10 or not nodes:
+    print("FAIL: the index is not large enough")
+    bad += 1
+victims = [("leaf", p) for p in (leaves[0], leaves[len(leaves) // 2], leaves[-1])]
+victims += [("node", p) for p in nodes]
+for what, pos in [("nothing", None), *victims]:
+    if pos is not None:
+        with open(img, "r+b") as f:
+            f.seek(pos)
+            f.write(b"XXXX")
+    mount("loop,ro")
+    for size in 1000, 4096, 32768, 1 << 21:
+        names, err = listing(f"{mnt}/d", size)
+        dup = len(names) - len(set(names))
+        if pos is None:
+            ok = not err and len(names) == files + 2 and not dup
+        else:
+            ok = err and len(names) < files + 2 and not dup
+        if not ok:
+            bad += 1
+        print(f"{'ok' if ok else 'FAIL'}: damaged {what} at {pos}, buffer {size}: "
+              f"{len(names)} names, {dup} twice, error {err}")
+    subprocess.run(["umount", mnt], check=True)
+    if pos is not None:
+        with open(img, "r+b") as f:
+            f.seek(pos)
+            f.write(b"INDX")
+print(f"done: {bad} bad")
+PY
+for cs in $CLUSTERS; do
+	tag="readdir error c$cs"
+	mark "$tag"
+	rm -f $IMG; truncate -s 256M $IMG
+	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
+	timeout 100 python3 /mnt/rderr.py $IMG "$M" "${FILES:-3000}" > /mnt/rderr.out 2>&1
+	rc=$?
+	cat /mnt/rderr.out
+	if [ $rc != 0 ] || grep -q FAIL /mnt/rderr.out || ! grep -q '^done: ' /mnt/rderr.out; then
+		fail "$tag"
+	else
+		echo "PASS: $tag"
+	fi
+	mountpoint -q "$M" && umount "$M"
+	run_ntfsck $IMG "readdir-error-c$cs"
+done
+rm -f $IMG
+dmesg_check
+echo "### done"

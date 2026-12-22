@@ -82,3 +82,7 @@ ntfs_compressed_short_runlist fail
 eof_folio_race pass
 ntfs_falloc_zero_failure fail
 ntfs_punch_hole_errors fail
+
+# ntfs_readdir_error: readdir() ends a listing without an error at an index
+# block that it cannot read.
+ntfs_readdir_error fail
