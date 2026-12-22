@@ -60,6 +60,11 @@ for o in gcc clang; do	# configs for the base tree
 	if [ $o = clang ]; then make -s -C "$wt" O="$work/$o" "${llvm[@]}" olddefconfig >/dev/null
 	else make -s -C "$wt" O="$work/$o" olddefconfig >/dev/null; fi
 done
+ignore=()	# a shallow clone lacks the commits that the messages cite
+if [ "$(git -C "$tree" rev-parse --is-shallow-repository)" = true ]; then
+	ignore=(--ignore UNKNOWN_COMMIT_ID)
+	echo "shallow clone: ids of cited commits are not checked"
+fi
 git -C "$wt" checkout -q --detach "$base"
 for t in gcc clang sparse; do build $t > "$work/base.$t"; done
 for o in gcc clang; do	# a build that compiled nothing would look clean
@@ -79,7 +84,7 @@ for c in $(git -C "$tree" rev-list --reverse "$base..$tip"); do
 		[ "$n" = 0 ] || fail=1
 	done
 	# from inside the tree: checkpatch looks up cited commit ids with git
-	git -C "$wt" format-patch -1 --stdout "$c" | (cd "$wt" && ./scripts/checkpatch.pl --strict --terse --no-summary - 2>/dev/null) |
+	git -C "$wt" format-patch -1 --stdout "$c" | (cd "$wt" && ./scripts/checkpatch.pl --strict --terse --no-summary "${ignore[@]}" - 2>/dev/null) |
 		grep -v -e 'Avoid CamelCase' -e 'Missing Signed-off-by' -e 'does MAINTAINERS need updating' > "$work/$h.checkpatch.new" || true
 	n=$(grep -c . "$work/$h.checkpatch.new" || true)
 	[ "$n" = 0 ] || { grep -qE 'ERROR|WARNING' "$work/$h.checkpatch.new" && fail=1; }
