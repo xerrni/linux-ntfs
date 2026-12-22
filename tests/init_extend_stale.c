@@ -13,7 +13,11 @@
  * show what the clusters held before (the MARK pattern the script fills the
  * free space with).
  *
- * Usage: init_extend_stale FILE OFFSET CLUSTER_SIZE
+ * With SYNCED, the first write has that many bytes and is synced, so that the
+ * cluster is allocated with old data past them, and the second write appends
+ * the rest of the cluster.
+ *
+ * Usage: init_extend_stale FILE OFFSET CLUSTER_SIZE [SYNCED]
  * OFFSET must be page and cluster aligned. Exit status 0 when nothing of
  * the old data shows and the file reads back right, 1 when it shows or the
  * data is wrong, 2 on a setup error. Needs root (userfaultfd for
@@ -103,13 +107,15 @@ int main(int argc, char **argv)
 	struct uffd_msg msg;
 	struct pollfd pfd;
 	unsigned char *buf, *fill, *file, first[BLOCK];
-	size_t cs, len, i, stale = 0, bad;
+	size_t cs, len, i, start, synced, stale = 0, bad;
 	off_t pos;
 	int fd, uffd, status, dc, tries;
 	pid_t pid;
 
-	if (argc != 4)
+	if (argc != 4 && argc != 5)
 		return 2;
+	synced = argc == 5 ? atoll(argv[4]) : 0;
+	start = synced ? synced : BLOCK;	/* old data can follow here */
 	pos = atoll(argv[2]);
 	cs = atoll(argv[3]);
 	len = (cs + pg - 1) / pg * pg;	/* the source and the mapping */
@@ -118,9 +124,12 @@ int main(int argc, char **argv)
 		die("open");
 
 	/* the earlier write: the cluster is delalloc, one block of it dirty */
-	memset(first, FIRST, sizeof(first));
-	if (pwrite(fd, first, sizeof(first), pos) != sizeof(first))
-		die("first pwrite");
+	memset(first, synced ? DATA : FIRST, sizeof(first));
+	for (i = 0; i < start; i += sizeof(first))
+		if (pwrite(fd, first, sizeof(first), pos + i) != sizeof(first))
+			die("first pwrite");
+	if (synced && fsync(fd))
+		die("fsync the first write");
 
 	/* the source of the second write faults through userfaultfd */
 	buf = mmap(NULL, len, PROT_READ | PROT_WRITE,
@@ -141,7 +150,7 @@ int main(int argc, char **argv)
 	if (ioctl(uffd, UFFDIO_REGISTER, &reg))
 		die("UFFDIO_REGISTER");
 
-	struct child_args args = { fd, buf, cs, pos };
+	struct child_args args = { fd, buf, cs - synced, pos + synced };
 	size_t stack_size = 1 << 20;
 	char *stack = mmap(NULL, stack_size, PROT_READ | PROT_WRITE,
 			   MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
@@ -157,7 +166,7 @@ int main(int argc, char **argv)
 		die("waiting for the fault");
 
 	/* The writer holds the inode lock and has raised initialized_size. */
-	if (sync_file_range(fd, pos, BLOCK, SYNC_FILE_RANGE_WAIT_BEFORE |
+	if (sync_file_range(fd, pos, synced ? cs : BLOCK, SYNC_FILE_RANGE_WAIT_BEFORE |
 			    SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER))
 		die("sync_file_range");
 	for (tries = 0; tries < 10 && resident(fd, pos, len, pg); tries++) {
@@ -171,11 +180,11 @@ int main(int argc, char **argv)
 	file = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, pos);
 	if (file == MAP_FAILED)
 		die("mmap file");
-	for (i = BLOCK; i < cs; i++)
+	for (i = start; i < cs; i++)
 		stale += file[i] == MARK;
 	if (stale)
-		printf("while the write was blocked: %zu of the %zu bytes after the first block read 0x%02x (old data)\n",
-		       stale, cs - BLOCK, MARK);
+		printf("while the write was blocked: %zu of the %zu bytes after the first write read 0x%02x (old data)\n",
+		       stale, cs - start, MARK);
 	munmap(file, len);
 
 	copy.dst = (unsigned long)buf;

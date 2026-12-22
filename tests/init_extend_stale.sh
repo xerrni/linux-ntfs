@@ -6,6 +6,9 @@
 # The free space is filled with 0xee first. Fails on ntfs-next and on v6 of
 # the delalloc series with clusters of 1 to 4 KiB: __ntfs_extend_initialized_size()
 # zeroes nothing when the write starts at or below the old initialized size.
+# With clusters larger than a page, also append to a cluster whose first page
+# was written and synced: the cluster is allocated, and its other pages must not
+# show old data either.
 # For each of $CLUSTERS, 1024 and 2048: init_extend_stale (C, built by make -C tests),
 # then ntfsck -n. 512-byte clusters have no clean block to expose.
 # shellcheck disable=SC1091 # guest_lib.sh is in $HARNESS, set at run time
@@ -27,6 +30,9 @@ for cs in $(printf '%s\n' $CLUSTERS 1024 2048 | sort -nu); do
 	sync; rm -f "$M/fill"; sync
 	unit=$((cs > 4096 ? cs : 4096))
 	if "$BIN" "$M/f" $((4 * unit)) "$cs"; then echo "PASS: $tag"; else fail "$tag"; fi
+	if [ "$cs" -gt 4096 ]; then
+		if "$BIN" "$M/g" $((4 * unit)) "$cs" 4096; then echo "PASS: $tag synced"; else fail "$tag synced"; fi
+	fi
 	umount "$M"
 	run_ntfsck $IMG "initext-c$cs"
 done
