@@ -3,9 +3,12 @@
 # bytes with an allocation failure injected at the 1st, 2nd, ... allocation. If
 # the truncate fails and leaves the new size, then
 #   extend   extend the file to 64 KiB again,
+#   fresh    the same, for a new file whose writeback has just started,
 #   write    write one block at 48 KiB,
 #   append   write from 20000 to 64 KiB,
 #   evict    drop the inode from memory, and then append like that,
+#   closed   write the first 8 KiB, close the file, sync, and drop the inode from
+#            memory: the size must stay 20000,
 #   falloc   fallocate() the first 64 KiB (this one truncates to 16384 bytes: the
 #            write of a partial last block splits the old extent at EOF), or
 #   partial  extend the file to 32 KiB, drop the inode from memory, fsync the
@@ -16,7 +19,7 @@
 #   truncate_left.sh SCRATCH_DIR
 #
 # Environment: FROM, the first allocation to fail (default 1); HOW, a
-# comma-separated list of the six ways above (default all).
+# comma-separated list of the ways above (default all).
 #
 # Example:
 #   truncate_left.sh /mnt/t6
@@ -52,7 +55,7 @@ def clear(nth):
 
 res, hit = {}, {}
 for feat in "no-holes", "^no-holes":
-    for how in os.environ.get("HOW", "extend,write,append,evict,falloc,partial").split(","):
+    for how in os.environ.get("HOW", "extend,fresh,write,append,evict,closed,falloc,partial").split(","):
         NEW = 16384 if how == "falloc" else 20000
         for n in range(int(os.environ.get("FROM", 1)), 200):
             sh(f"umount {m}; rm -f {img}; truncate -s 1G {img}; mkfs.btrfs -q -f -O {feat} {img}; mount -o loop {img} {m}")
@@ -60,10 +63,14 @@ for feat in "no-holes", "^no-holes":
                 sys.exit("BAD L cannot mount btrfs")
             fd = os.open(f"{m}/f", os.O_RDWR | os.O_CREAT, 0o644)
             os.pwrite(fd, data, 0)
-            os.fsync(fd)
+            if how == "fresh":
+                libc.sync_file_range(fd, ctypes.c_long(0), ctypes.c_long(0), 2)
+            else:
+                os.fsync(fd)
+                os.pwrite(fd, data[:8192], 0)
             if how == "partial":
                 os.sync()    # commit, so that a log replay finds the old extent
-            os.pwrite(fd, data[:8192], 0)
+                os.pwrite(fd, data[:8192], 0)
             nth = os.open("/proc/thread-self/fail-nth", os.O_RDWR)
             err = 0
             os.write(nth, str(n).encode())
@@ -86,7 +93,7 @@ for feat in "no-holes", "^no-holes":
                 size = os.fstat(fd).st_size
                 kind = f"errno {err}, size {size}"
                 want = data[:size]
-                if size == NEW and how == "extend":
+                if size == NEW and how in ("extend", "fresh"):
                     os.ftruncate(fd, OLD)
                     want = data[:NEW] + bytes(OLD - NEW)
                 elif size == NEW and how == "falloc":
@@ -101,6 +108,12 @@ for feat in "no-holes", "^no-holes":
                         fd = os.open(f"{m}/f", os.O_RDWR)
                     os.pwrite(fd, b"\xee" * (OLD - NEW), NEW)
                     want = data[:NEW] + b"\xee" * (OLD - NEW)
+                elif how == "closed":
+                    os.pwrite(fd, data[:8192], 0)
+                    os.close(fd)
+                    os.sync()
+                    sh("for i in 1 2 3; do echo 3 > /proc/sys/vm/drop_caches; done")
+                    fd = os.open(f"{m}/f", os.O_RDWR)
                 elif size == NEW and how == "partial":
                     os.ftruncate(fd, 32768)
                     want = data[:NEW] + bytes(32768 - NEW)
