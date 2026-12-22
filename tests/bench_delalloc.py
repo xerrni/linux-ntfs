@@ -247,6 +247,50 @@ def falloc_hole(t):         # 21: 16 MiB steps
 
 
 @case
+def falloc_latency(t):      # 21: how long a fallocate() keeps others waiting
+    fd, p = fresh("fl", 512 * MIB)
+    os.pwrite(fd, b"x", 512 * MIB - 1)
+    os.fsync(fd)
+    worst = mmap.mmap(-1, 4096)
+    pid = os.fork()
+    if not pid:
+        rfd = os.open(p, os.O_RDONLY | os.O_DIRECT)
+        b, w = aligned(4096), 0.0
+        while True:             # each read looks up the runlist
+            s = time.perf_counter()
+            os.preadv(rfd, [b], 0)
+            w = max(w, time.perf_counter() - s)
+            worst[:8] = int(w * 1e6).to_bytes(8, "little")
+    time.sleep(0.05)
+    t.start()
+    os.posix_fallocate(fd, 0, 512 * MIB)
+    t.stop(1)
+    os.kill(pid, 9)
+    os.waitpid(pid, 0)
+    print(f"LATENCY {CS} falloc {int.from_bytes(worst[:8], 'little')} us")
+    os.close(fd)
+
+
+@case
+def partial_and_seq(t):     # 20: small writes into holes next to streaming ones
+    fd, _ = fresh("ps", 512 * MIB)
+    setv("dirty_background_bytes", MIB)
+    setv("dirty_bytes", 16 * MIB)
+    b, n = os.urandom(MIB), 0
+    t.start()
+    for i in range(128):
+        assert os.pwrite(fd, b, i * MIB) == MIB
+        for k in range(8):
+            assert os.pwrite(fd, b[:100], 256 * MIB + (i * 8 + k) * 65536 + 5000) == 100
+        n += 9
+    os.fsync(fd)
+    t.stop(n)
+    setv("dirty_background_ratio", 10)
+    setv("dirty_ratio", 20)
+    os.close(fd)
+
+
+@case
 def mmap_hole(t):           # 13: write faults into a hole
     size = 32 * MIB
     fd, _ = fresh("mh", size)
