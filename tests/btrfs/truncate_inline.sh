@@ -18,17 +18,29 @@ set -u
 case "${1:-}" in -h|--help|"") sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;; esac
 W=$1; mkdir -p "$W/mnt"; img=$W/a.img; mnt=$W/mnt
 cat > "$W/t.py" <<'PY'
-import ctypes, fcntl, mmap, os, struct, subprocess, sys, threading
+import ctypes, fcntl, os, struct, subprocess, sys, threading
 mode, m = sys.argv[1], sys.argv[2]
 N, ROUNDS = 49, {"I": 1, "J": 6}[mode]
 libc = ctypes.CDLL(None, use_errno=True)
 libc.sync_file_range.argtypes = [ctypes.c_int, ctypes.c_longlong, ctypes.c_longlong, ctypes.c_uint]
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
 OLD, NEW = b"\xab" * 3000, 1000
 BLOCK = os.statvfs(m).f_bsize
 
 
 def sh(*a):
     return subprocess.run(a, check=True, capture_output=True, text=True).stdout
+
+
+def last_page(fd):    # mmap.mmap() refuses to map past EOF
+    p = libc.mmap(None, BLOCK, 1, 1, fd, 0)    # PROT_READ, MAP_SHARED
+    if p == ctypes.c_void_p(-1).value:
+        sys.exit("mmap failed")
+    data = ctypes.string_at(p, BLOCK)
+    libc.munmap(p, BLOCK)
+    return data
 
 
 def rfer():
@@ -90,12 +102,11 @@ try:
             os.sync()
             open("/proc/sys/vm/drop_caches", "w").write("3")
             size = os.fstat(fd).st_size
-            page = mmap.mmap(fd, BLOCK, mmap.MAP_SHARED, mmap.PROT_READ)
+            page = last_page(fd)
             if page[:size] != OLD[:size]:
                 wrong(f"headroom {h * 4096}: wrong data")
             if any(page[size:]):
                 wrong(f"headroom {h * 4096}: {BLOCK - size - page[size:].count(0)} old bytes past EOF through mmap")
-            page.close()
             sh("btrfs", "qgroup", "limit", "none", "0/5", m)
             if size == NEW:
                 files.append((h, fd, f))
