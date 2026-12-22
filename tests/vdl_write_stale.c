@@ -9,7 +9,11 @@
  * yet, so the read must show zeroes, never what the cluster holds on disk
  * (the MARK pattern the script wrote before it lowered the initialized size).
  *
- * Usage: vdl_write_stale FILE OFFSET CLUSTER_SIZE
+ * With AHEAD, the write starts AHEAD clusters earlier and blocks only at the
+ * one at OFFSET. What it has written by then must read back, also after it
+ * was written back and dropped from the page cache, during the write and after.
+ *
+ * Usage: vdl_write_stale FILE OFFSET CLUSTER_SIZE [AHEAD]
  * FILE exists, its initialized size is 0. OFFSET must be page and cluster
  * aligned. Exit status 0 when nothing of the old data shows and the file
  * reads back right, 1 when it shows or the data is wrong, 2 on a setup
@@ -98,40 +102,47 @@ int main(int argc, char **argv)
 	struct uffd_msg msg;
 	struct pollfd pfd;
 	unsigned char *buf, *fill, *file;
-	size_t cs, len, i, stale = 0, bad;
+	size_t cs, len, i, ahead, stale = 0, lost = 0, bad;
 	off_t pos;
 	int fd, uffd, status, dc, tries;
 	pid_t pid;
 
-	if (argc != 4)
+	if (argc != 4 && argc != 5)
 		return 2;
 	pos = atoll(argv[2]);
 	cs = atoll(argv[3]);
 	len = (cs + pg - 1) / pg * pg;	/* the source and the mapping */
+	ahead = argc == 5 ? atoll(argv[4]) * len : 0;
 	fd = open(argv[1], O_RDWR);
 	if (fd < 0)
 		die("open");
 
 	/* the source of the second write faults through userfaultfd */
-	buf = mmap(NULL, len, PROT_READ | PROT_WRITE,
+	buf = mmap(NULL, ahead + len, PROT_READ | PROT_WRITE,
 		   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	fill = mmap(NULL, len, PROT_READ | PROT_WRITE,
+	fill = mmap(NULL, ahead + len, PROT_READ | PROT_WRITE,
 		    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (buf == MAP_FAILED || fill == MAP_FAILED)
 		die("mmap source");
-	memset(fill, DATA, len);
+	memset(fill, DATA, ahead + len);
 	uffd = syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK);
 	if (uffd < 0)
 		die("userfaultfd");
 	if (ioctl(uffd, UFFDIO_API, &api))
 		die("UFFDIO_API");
 	reg.range.start = (unsigned long)buf;
-	reg.range.len = len;
+	reg.range.len = ahead + len;
 	reg.mode = UFFDIO_REGISTER_MODE_MISSING;
 	if (ioctl(uffd, UFFDIO_REGISTER, &reg))
 		die("UFFDIO_REGISTER");
+	copy.dst = (unsigned long)buf;
+	copy.src = (unsigned long)fill;
+	copy.len = ahead;
+	copy.mode = 0;
+	if (ahead && ioctl(uffd, UFFDIO_COPY, &copy))
+		die("UFFDIO_COPY");
 
-	struct child_args args = { fd, buf, cs, pos };
+	struct child_args args = { fd, buf, ahead + cs, pos - ahead };
 	size_t stack_size = 1 << 20;
 	char *stack = mmap(NULL, stack_size, PROT_READ | PROT_WRITE,
 			   MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
@@ -168,9 +179,23 @@ int main(int argc, char **argv)
 		printf("while the write was blocked: %zu of %zu bytes read 0x%02x (old data)\n",
 		       stale, cs, MARK);
 	munmap(file, len);
+	if (ahead) {
+		posix_fadvise(fd, pos - ahead, ahead, POSIX_FADV_DONTNEED);
+		printf("the written part %s the page cache\n",
+		       resident(fd, pos - ahead, pg, pg) ? "stayed in" : "dropped from");
+		file = mmap(NULL, ahead, PROT_READ, MAP_SHARED, fd, pos - ahead);
+		if (file == MAP_FAILED)
+			die("mmap the written part");
+		for (i = 0; i < ahead; i++)
+			lost += file[i] != DATA;
+		if (lost)
+			printf("while the write was blocked: %zu of %zu written bytes do not read back\n",
+			       lost, ahead);
+		munmap(file, ahead);
+	}
 
-	copy.dst = (unsigned long)buf;
-	copy.src = (unsigned long)fill;
+	copy.dst = (unsigned long)buf + ahead;
+	copy.src = (unsigned long)fill + ahead;
 	copy.len = len;
 	copy.mode = 0;
 	if (ioctl(uffd, UFFDIO_COPY, &copy))
@@ -181,13 +206,13 @@ int main(int argc, char **argv)
 		return 2;
 	}
 
-	bad = check(fd, pos, cs, "page cache");
+	bad = check(fd, pos - ahead, ahead + cs, "page cache");
 	if (fsync(fd))
 		die("fsync");
 	dc = open("/proc/sys/vm/drop_caches", O_WRONLY);
 	if (dc < 0 || write(dc, "3\n", 2) != 2)
 		die("drop_caches");
 	close(dc);
-	bad += check(fd, pos, cs, "disk");
-	return stale || bad ? 1 : 0;
+	bad += check(fd, pos - ahead, ahead + cs, "disk");
+	return stale || lost || bad ? 1 : 0;
 }

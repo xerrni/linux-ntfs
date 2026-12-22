@@ -3,8 +3,10 @@
 # is 0 below an allocated size of 64 clusters (at least 2 MiB), filled with
 # 0xab before set_init_size.py lowered it, as Windows leaves files. A buffered
 # write into the fifth cluster blocks before its copy, and a page fault reads
-# that cluster meanwhile: it must not show 0xab. For each of $CLUSTERS:
-# vdl_write_stale (C, built by make -C tests), then ntfsck -n.
+# that cluster meanwhile: it must not show 0xab. Then a write of eight clusters
+# blocks at the last one, and the ones before it must read back meanwhile and
+# afterwards. For each of $CLUSTERS: vdl_write_stale (C, built by
+# make -C tests), then ntfsck -n.
 # shellcheck disable=SC1091 # guest_lib.sh is in $HARNESS, set at run time
 . "$HARNESS/guest_lib.sh"
 mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
@@ -24,6 +26,7 @@ for cs in $CLUSTERS; do
 	mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount 2"; continue; }
 	unit=$((cs > 4096 ? cs : 4096))
 	if "$BIN" "$M/f" $((4 * unit)) "$cs"; then echo "PASS: $tag"; else fail "$tag"; fi
+	if "$BIN" "$M/f" $((20 * unit)) "$cs" 7; then echo "PASS: $tag ahead"; else fail "$tag ahead"; fi
 	umount "$M"
 	run_ntfsck $IMG "vdl-c$cs"
 done
