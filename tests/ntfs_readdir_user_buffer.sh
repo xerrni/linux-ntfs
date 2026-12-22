@@ -244,6 +244,18 @@ if what in ("hide", "hidden"):
             print(f"FAIL: buffer {size}: {len(got)} names, {len(shown) + 2} expected, or other positions")
             bad += 1
         first = first or got
+    # Stop at every name once, also right before the hidden ones, then go on
+    # from each position with lseek().
+    for size in range(120, 1000, 24):
+        if listing(d, size) != first:
+            print(f"FAIL: buffer {size}: other names or positions than with 1000 bytes")
+            bad += 1
+    for i in range(len(first)):
+        got = [e[0] for e in listing(d, 4096, first[i][1])]
+        if got != [e[0] for e in first[i + 1:]]:
+            print(f"FAIL: from the position of {first[i][0]}: {got[:3]}..., {len(first) - i - 1} names expected")
+            bad += 1
+            break
     print(f"hidden: {bad} bad")
     sys.exit()
 d = f"{mnt}/list"
