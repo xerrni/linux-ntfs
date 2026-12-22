@@ -81,31 +81,36 @@ def nth(v=None):
         return 1
 seen = kmsg_count()
 hit = 0
-for n in range(1, 400):
-    p = os.path.join(mnt, "B%d" % n)
-    fd = os.open(p, os.O_CREAT | os.O_WRONLY, 0o644)
-    os.write(fd, b"\x33" * unit)
-    before, b1 = os.statvfs(mnt).f_bfree, os.fstat(fd).st_blocks
-    nth(n)
-    try:
-        os.fsync(fd)
-        r = 0
-    except OSError as e:
-        r = -e.errno
-    left = nth()
-    nth(0)
-    after, b2 = os.statvfs(mnt).f_bfree, os.fstat(fd).st_blocks
-    os.close(fd)
-    os.unlink(p)
-    if left:	# n is past the last fault site of the fsync
+# The number of a fault site varies with what is cached, so one scan can step
+# over the allocation.
+for scan in range(3):
+    for n in range(1, 400):
+        p = os.path.join(mnt, "B%d.%d" % (scan, n))
+        fd = os.open(p, os.O_CREAT | os.O_WRONLY, 0o644)
+        os.write(fd, b"\x33" * unit)
+        before, b1 = os.statvfs(mnt).f_bfree, os.fstat(fd).st_blocks
+        nth(n)
+        try:
+            os.fsync(fd)
+            r = 0
+        except OSError as e:
+            r = -e.errno
+        left = nth()
+        nth(0)
+        after, b2 = os.statvfs(mnt).f_bfree, os.fstat(fd).st_blocks
+        os.close(fd)
+        os.unlink(p)
+        if left:	# n is past the last fault site of the fsync
+            break
+        if not hit and kmsg_count() > seen:
+            hit = n
+            print("HIT", n, r, before, after)
+        if r and after != before:
+            print("DELTA", n, r, after - before)
+        if r and b2 != b1:
+            print("BLOCKS", n, r, b1, b2)
+    if hit:
         break
-    if not hit and kmsg_count() > seen:
-        hit = n
-        print("HIT", n, r, before, after)
-    if r and after != before:
-        print("DELTA", n, r, after - before)
-    if r and b2 != b1:
-        print("BLOCKS", n, r, b1, b2)
 print("END", n - 1)
 PY
 	dmesg > "$W"/dmesg-c"$cs".txt
