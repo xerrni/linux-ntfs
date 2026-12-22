@@ -6,7 +6,9 @@
 # whose headers say what each one does, and turns their BAD lines into FAIL.
 # Not in the default test list; run it by name. Needs CONFIG_FAULT_INJECTION
 # (the "debug" flavour of build_kernel.sh) and btrfs-progs. About two minutes.
-# BTRFS_ONLY="gup,left" runs only those scripts.
+# BTRFS_ONLY="gup,left" runs only those scripts. truncate_left.sh is started once
+# for each of its ways, so that the shards can take them apart.
+# shardable
 . "$HARNESS/guest_lib.sh"
 mountpoint -q /mnt || mount -t tmpfs -o size=2g tmpfs /mnt
 if ! command -v mkfs.btrfs > /dev/null || ! grep -qw btrfs /proc/filesystems; then
@@ -14,18 +16,31 @@ if ! command -v mkfs.btrfs > /dev/null || ! grep -qw btrfs /proc/filesystems; th
 	echo "### done"
 	exit 0
 fi
+cases=()
 for s in "$HARNESS"/btrfs/*.sh; do
+	if [ "${s##*/}" = truncate_left.sh ]; then
+		for how in extend fresh write append evict closed path falloc partial; do
+			cases+=("$s $how")
+		done
+	else
+		cases+=("$s")
+	fi
+done
+for c in "${cases[@]}"; do
+	read -r s how <<< "$c"
 	t=${s##*/}; t=${t%.sh}
 	if [ -n "${BTRFS_ONLY:-}" ] && [[ " ${BTRFS_ONLY//,/ } " != *" ${t#truncate_} "* ]]; then
 		continue
 	fi
-	mark "btrfs $t"
-	SECS=${SECS:-8} bash "$s" "/mnt/$t" > "/mnt/$t.out" 2>&1
+	my_turn || continue
+	name=$t${how:+ $how}
+	mark "btrfs $name"
+	HOW=$how SECS=${SECS:-8} bash "$s" "/mnt/$t" > "/mnt/$t.out" 2>&1
 	cat "/mnt/$t.out"
 	if grep -q '^BAD' "/mnt/$t.out" || ! grep -q '^\(RESULT\|same-size\)' "/mnt/$t.out"; then
-		fail "btrfs $t"
+		fail "btrfs $name"
 	else
-		echo "PASS: btrfs $t"
+		echo "PASS: btrfs $name"
 	fi
 	rm -rf "/mnt/${t:?}"
 done
