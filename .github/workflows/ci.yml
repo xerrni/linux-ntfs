@@ -4,7 +4,8 @@
 # Fedora, Debian testing (containers) and Ubuntu 26.04 (the runner itself),
 # on every push and pull request.
 # ntfs-next: builds linkinjeon/ntfs.git ntfs-next as a debug kernel and runs
-# the reproducers in QEMU with KVM, on Arch Linux and on Ubuntu 26.04, split
+# the reproducers in QEMU with KVM, on Ubuntu 26.04 and, except for a push,
+# on Arch Linux, split
 # over four runners per distribution (one VM per runner: two VMs on one
 # 4-vCPU runner slowed each other down up to threefold). The results job
 # fails when a result differs from tests/expected/ntfs-next.txt (a
@@ -133,7 +134,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        distro: [arch, ubuntu-26.04]
+        distro: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-26.04"]' || '["arch", "ubuntu-26.04"]') }}
         shard: [1, 2, 3, 4]
     name: ntfs-next (${{ matrix.distro }}, ${{ matrix.shard }}/4)
     runs-on: ubuntu-26.04
@@ -182,7 +183,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        distro: [arch, ubuntu-26.04]
+        distro: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-26.04"]' || '["arch", "ubuntu-26.04"]') }}
     name: ntfs-next results (${{ matrix.distro }})
     runs-on: ubuntu-26.04
     steps:
