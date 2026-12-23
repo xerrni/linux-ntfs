@@ -11,6 +11,7 @@ repro-out/
 results-*.txt
 tests/init_extend_stale
 tests/vdl_write_stale
+tests/vdl_short_copy
 tests/compressed_short_copy
 tests/eof_folio_race
 tests/zero_gap_race

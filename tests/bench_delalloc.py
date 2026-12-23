@@ -342,6 +342,18 @@ def buf_prealloc_4k(t):     # 17: buffered appends into fallocated space
 
 
 @case
+def buf_prealloc_5000(t):   # the same, across the end of a block
+    fd, _ = fresh("bp")
+    os.posix_fallocate(fd, 0, 64 * MIB)
+    os.fsync(fd)
+    t.start()
+    n = seq(fd, 64 * MIB, 5000)
+    os.fsync(fd)
+    t.stop(n)
+    os.close(fd)
+
+
+@case
 def dio_over_dirty(t):      # 17: a direct write that flushes dirty pages first
     fd, p = fresh("dd", 16 * MIB)
     dfd = os.open(p, os.O_WRONLY | os.O_DIRECT)
