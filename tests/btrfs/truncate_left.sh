@@ -13,9 +13,13 @@
 #            extend the file,
 #   otrunc   the same with open(O_RDONLY | O_TRUNC), so to 0 bytes,
 #   falloc   fallocate() the first 64 KiB (this one truncates to 16384 bytes: the
-#            write of a partial last block splits the old extent at EOF), or
+#            write of a partial last block splits the old extent at EOF),
 #   partial  extend the file to 32 KiB, drop the inode from memory, fsync the
 #            file and use a copy of the device taken then, as after a crash,
+#   crash    sync with the file still open, and use a copy of the device taken
+#            then: whatever size the file has there, extend it from that, or
+#   crash0   the same for open(O_RDWR | O_TRUNC), with the writeback of the first
+#            8 KiB on its way,
 # and mount again: the bytes past the new size must be zeroes (but for what was
 # written) and "btrfs check" must find nothing.
 #
@@ -58,8 +62,8 @@ def clear(nth):
 
 res, hit = {}, {}
 for feat in "no-holes", "^no-holes":
-    for how in os.environ.get("HOW", "extend,fresh,write,append,evict,closed,path,otrunc,falloc,partial").split(","):
-        NEW = {"falloc": 16384, "otrunc": 0}.get(how, 20000)
+    for how in os.environ.get("HOW", "extend,fresh,write,append,evict,closed,path,otrunc,falloc,partial,crash,crash0").split(","):
+        NEW = {"falloc": 16384, "otrunc": 0, "crash0": 0}.get(how, 20000)
         for n in range(int(os.environ.get("FROM", 1)), 200):
             sh(f"umount {m}; rm -f {img}; truncate -s 1G {img}; mkfs.btrfs -q -f -O {feat} {img}; mount -o loop {img} {m}")
             if not os.path.ismount(m):
@@ -77,6 +81,8 @@ for feat in "no-holes", "^no-holes":
             if how in ("path", "otrunc"):
                 os.close(fd)
                 fd = -1
+            if how == "crash0":
+                libc.sync_file_range(fd, ctypes.c_long(0), ctypes.c_long(0), 2)
             nth = os.open("/proc/thread-self/fail-nth", os.O_RDWR)
             err = 0
             os.write(nth, str(n).encode())
@@ -85,6 +91,8 @@ for feat in "no-holes", "^no-holes":
                     os.truncate(f"{m}/f", NEW)
                 elif how == "otrunc":
                     fd = os.open(f"{m}/f", os.O_RDONLY | os.O_TRUNC)
+                elif how == "crash0":
+                    os.close(os.open(f"{m}/f", os.O_RDWR | os.O_TRUNC))
                 else:
                     os.ftruncate(fd, NEW)
             except OSError as e:
@@ -105,7 +113,17 @@ for feat in "no-holes", "^no-holes":
                 size = os.stat(f"{m}/f").st_size
                 kind = f"errno {err}, size {size}"
                 want = data[:size]
-                if size == NEW and how in ("extend", "fresh"):
+                if how in ("crash", "crash0"):
+                    os.sync()
+                    sh(f"cp --sparse=always {img} {img}.crash")
+                    os.close(fd)
+                    sh(f"umount {m}; mv {img}.crash {img}; mount -o loop {img} {m}")
+                    fd = os.open(f"{m}/f", os.O_RDWR)
+                    size = os.fstat(fd).st_size
+                    kind += f", {size} after the crash"
+                    os.ftruncate(fd, OLD)
+                    want = data[:size] + bytes(OLD - size)
+                elif size == NEW and how in ("extend", "fresh"):
                     os.ftruncate(fd, OLD)
                     want = data[:NEW] + bytes(OLD - NEW)
                 elif size == NEW and how == "falloc":

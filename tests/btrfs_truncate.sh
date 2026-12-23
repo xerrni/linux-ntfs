@@ -19,7 +19,7 @@ fi
 cases=()
 for s in "$HARNESS"/btrfs/*.sh; do
 	if [ "${s##*/}" = truncate_left.sh ]; then
-		for how in extend fresh write append evict closed path otrunc falloc partial; do
+		for how in extend fresh write append evict closed path otrunc falloc partial crash crash0; do
 			cases+=("$s $how")
 		done
 	else
