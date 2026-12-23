@@ -9,8 +9,11 @@
 # For each of $CLUSTERS and for punch, collapse and truncate: write eight
 # clusters and fsync() with /proc/thread-self/fail-nth set to 1, 2, 3, ...
 # until fsync() no longer reaches the injected failure. After each failed
-# fsync() run the operation over the clusters, unlink the file, and at the end
-# compare the free clusters of statfs() with those after a remount.
+# fsync() run the operation over the clusters, unlink the file, and compare the
+# free clusters of statfs() with those before. A check only at the end can
+# miss the leak: on ntfs-next the next failure, in ntfs_cluster_alloc(), gives
+# back one page of clusters too many, which hides the page lost before it.
+# The last comparison is with the free clusters after a remount.
 # Needs CONFIG_FAULT_INJECTION, FAILSLAB, FAIL_PAGE_ALLOC and
 # FAULT_INJECTION_DEBUG_FS (the "debug" flavour of build_kernel.sh).
 #
@@ -43,15 +46,17 @@ at, n = 8 * unit, 8 * unit
 libc = ctypes.CDLL(None, use_errno=True)
 libc.fallocate.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, ctypes.c_long]
 NTH = os.open("/proc/thread-self/fail-nth", os.O_RDWR)
-hits = 0
-for i in range(1, 2000):
-    path = f"{mnt}/f{i}"
+def free():
+    os.sync()
+    return os.statvfs(mnt).f_bfree
+def attempt(nth):
+    path = f"{mnt}/f"
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     os.ftruncate(fd, size)
     os.pwrite(fd, b"e", size - 1)
     os.fsync(fd)
     os.pwrite(fd, b"\x5c" * n, at)
-    os.pwrite(NTH, str(i).encode(), 0)
+    os.pwrite(NTH, str(nth).encode(), 0)
     err = 0
     try:
         os.fsync(fd)
@@ -63,17 +68,28 @@ for i in range(1, 2000):
         left = 0
     os.pwrite(NTH, b"0", 0)
     if err:
-        hits += 1
         if op == "truncate":
             os.ftruncate(fd, 0)
         elif libc.fallocate(fd, 3 if op == "punch" else 8, at, n):
             sys.exit(f"{op}: {os.strerror(ctypes.get_errno())}")
     os.close(fd)
     os.unlink(path)
+    return err, left
+attempt(100000)                 # the first file can grow the MFT
+start = free()
+hits = wrong = 0
+for i in range(1, 2000):
+    err, left = attempt(i)
+    hits += bool(err)
+    now = free()
+    if now != start:
+        wrong += 1
+        print(f"site {i}: errno {err}, free clusters {now - start:+d}")
+        start = now
     if left:
         break
-print(f"{i - 1} fault sites in fsync(), {hits} made it fail")
-sys.exit(0 if hits else 1)
+print(f"{i - 1} fault sites in fsync(), {hits} made it fail, {wrong} changed the free space")
+sys.exit(1 if not hits else 2 if wrong else 0)
 PY
 		rc=$?
 		a=$(bfree)
@@ -82,7 +98,8 @@ PY
 		b=$(bfree)
 		umount "$M"
 		run_ntfsck $IMG "falloc-leak-$op-c$cs"
-		if [ $rc != 0 ]; then fail "$tag: no fault hit"
+		if [ $rc = 2 ]; then fail "$tag: a failed writeback changed the free space"
+		elif [ $rc != 0 ]; then fail "$tag: no fault hit"
 		elif [ "$a" = "$b" ]; then echo "PASS: $tag (free $a)"
 		else fail "$tag: $((b - a)) clusters lost until unmount (statfs $a, after remount $b)"; fi
 	done

@@ -82,7 +82,7 @@ truncate_shrink_failure pass
 # two "ntfs: zero the old end-of-file folio before ..." patches fix it.
 dio_unaligned_hole fail
 ntfs_compressed_enospc_race fail
-ntfs_compressed_short_runlist fail
+ntfs_compressed_short_runlist pass
 eof_folio_race pass
 ntfs_falloc_zero_failure fail
 ntfs_punch_hole_errors fail
@@ -115,3 +115,15 @@ ntfs_damaged_mft_runlist fail
 # of 4 GiB.
 ntfs_compressed_gap fail
 old_version_hole fail
+
+# delalloc_falloc_leak (above) fails since it looks at the free space after
+# every failed writeback: one failure loses a page of clusters and the next
+# gives back one too many, so a check at the end alone saw nothing.
+# Fixed by the delalloc series: memory_failure_stale, insert_range_overflow,
+# stream_falloc_fault and truncate_delalloc_fault.
+memory_failure_stale fail
+insert_range_overflow fail
+stream_falloc_fault fail
+truncate_delalloc_fault fail
+compressed_flag_dio_race pass
+too_many_clusters pass
