@@ -9,14 +9,15 @@
 #
 # For each of $CLUSTERS: write 4 MiB to f:s and sync, write 1 MiB to f and
 # start its writeback with sync_file_range(), delete f. The free space must be
-# what it was before, and ntfsck -n must find nothing.
+# what it was before, and ntfsck -n must find nothing. "stream" starts the
+# writeback of f:s instead and deletes f before f:s is written.
 # shellcheck disable=SC1091 # guest_lib.sh is in $HARNESS, set at run time
 . "$HARNESS/guest_lib.sh"
 mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
 IMG=/mnt/stream-leak.img
 cat > /mnt/stream_leak.py <<'PY'
 import ctypes, os, sys
-mnt, control = sys.argv[1], sys.argv[2] == "control"
+mnt, how = sys.argv[1], sys.argv[2]
 libc = ctypes.CDLL(None, use_errno=True)
 libc.sync_file_range.argtypes = [ctypes.c_int, ctypes.c_long, ctypes.c_long, ctypes.c_uint]
 f = os.path.join(mnt, "f")
@@ -26,19 +27,31 @@ def free():
     v = os.statvfs(mnt)
     return v.f_bfree * v.f_frsize
 
+def start_writeback(fd, size):
+    """Allocate the clusters, but leave the mapping pairs for later."""
+    if libc.sync_file_range(fd, 0, size, 7):
+        sys.exit("sync_file_range: " + os.strerror(ctypes.get_errno()))
+
 def once(stream):
     fd = os.open(f, os.O_RDWR | os.O_CREAT)
     if stream:
         s = os.open(f + ":s", os.O_RDWR | os.O_CREAT)
         os.write(s, b"s" * (4 << 20))
-        os.fsync(s)
+        if how == "stream":
+            start_writeback(s, 4 << 20)
+        else:
+            os.fsync(s)
         os.close(s)
+        if how == "stream":
+            os.close(fd)
+            os.unlink(f)
+            return
     os.sync()
     os.write(fd, b"d" * (1 << 20))
-    if control:
+    if how == "control":
         os.fsync(fd)
-    elif libc.sync_file_range(fd, 0, 1 << 20, 7):
-        sys.exit("sync_file_range: " + os.strerror(ctypes.get_errno()))
+    else:
+        start_writeback(fd, 1 << 20)
     os.close(fd)
     os.unlink(f)
 
@@ -50,7 +63,7 @@ print(f"{lost} bytes of free space lost")
 sys.exit(lost != 0)
 PY
 for cs in $CLUSTERS; do
-for how in control writeback; do
+for how in control writeback stream; do
 	tag="stream leak, $how c$cs"
 	mark "$tag"
 	rm -f $IMG; truncate -s 256M $IMG
