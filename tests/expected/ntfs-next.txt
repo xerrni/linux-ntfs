@@ -6,7 +6,7 @@
 # "ntfs: trim the sizes after a short write" made
 # aio_dio_partial, keep_size_short_write, killed_write_mmap and
 # short_write_size pass.
-# Format: test name, then pass or fail.
+# Format: test name, then pass, fail, or race when either can happen.
 aio_dio_partial pass
 attr_st_blocks fail
 delalloc_accounting fail
@@ -23,7 +23,9 @@ delalloc_partial_cluster fail
 delalloc_tail_zero_failure fail
 delalloc_writeback_error fail
 delalloc_error_rewrite fail
-zero_gap_race fail
+# zero_gap_race: 1 to 4 of 9 checks fail on most runs of ntfs-next, none on some
+# (run 51344802410).
+zero_gap_race race
 delalloc_zero_race fail
 # fstests_batch (fstests v4): generic/816 passes since 329758f9d73b, 817 and
 # 818 fail.

@@ -7,7 +7,8 @@ A test missing from the summary counts as changed too.
 
     compare_results.py EXPECTED SUMMARY
 
-EXPECTED has lines "name pass|fail" (# starts a comment); SUMMARY is the
+EXPECTED has lines "name pass|fail|race" (# starts a comment), race for a test
+that hits its bug only in some runs, so that both results are fine; SUMMARY is the
 output of run_reproducers.sh ("name pass N fail M [first FAIL line]").
 Example: compare_results.py tests/expected/ntfs-next.txt /var/tmp/repro.txt
 """
@@ -31,7 +32,7 @@ for line in open(sys.argv[2]):
 changed = 0
 for name, want in sorted(expected.items()):
     have = got.get(name, "missing")
-    if have != want:
+    if have != want and not (want == "race" and have != "missing"):
         changed += 1
         kind = "unexpected failure" if have == "fail" else (
             "unexpected pass" if have == "pass" else "did not run")
