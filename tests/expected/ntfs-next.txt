@@ -131,3 +131,4 @@ compressed_flag_dio_race pass
 too_many_clusters pass
 falloc_resident pass
 vdl_short_copy pass
+collapse_whole_fragmented fail

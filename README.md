@@ -153,6 +153,7 @@ its usage with `--help`.
 | killed_write_mmap | a killed writer on a file with data past its initialized size, with a shared mapping made meanwhile: neither old data nor the mapped page's data lost |
 | stale_write_mapping | a buffered write whose delalloc mapping was allocated and its page reclaimed while its copy was blocked keeps a byte stored meanwhile through a shared mapping |
 | init_extend_stale | a buffered write that raises initialized_size over a delalloc cluster with one dirty block does not let a page fault read the cluster's old data while its copy is blocked and writeback allocated the cluster |
+| collapse_whole_fragmented | collapse range over a whole fragmented file removes its extent records, so that deleting it does not free clusters of other files |
 | vdl_short_copy | a buffered write past the initialized size whose copy stops inside a block, with the folio written back and dropped before it goes on, keeps what it has copied |
 | vdl_write_stale | a buffered write into a cluster past the initialized size of a file (as Windows leaves them) does not let a page fault read the cluster's old data while its copy is blocked, also when a direct write goes on through the page cache; fails on ntfs-next and with the delalloc series |
 | zero_gap_race | the zeroing of the gap before a write past the end of a file keeps the bytes before an unaligned old end, also when their cluster is written back and dropped meanwhile |
