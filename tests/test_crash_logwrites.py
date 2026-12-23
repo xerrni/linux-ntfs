@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """
-Crash-consistency test of online defragmentation (NTFS_IOC_MOVE_CLUSTERS)
+Crash-consistency test of online defragmentation (NTFS_IOC_MOVE_RANGE)
 with dm-log-writes, the way xfstests generic/482 does it.
 
 Runs INSIDE the test VM as root (run_kernel_tests.sh with SUITE=crash):

@@ -276,6 +276,28 @@ class OnlineTests(T.Base):
         self.vol.record("alist")
         self.assertEqual(self.vol.verify_contents("after the attribute list file"), [])
 
+    def test_sparse_file_with_extent_records(self):
+        """Only the first extent of a sparse attribute has a compressed size.
+        ntfsdefrag took the others for corrupt and refused the volume."""
+        size = 3000 * 2 * self.cluster
+        path = self.vol.path("sparse")
+        with open(path, "wb") as f:
+            f.truncate(size)
+            for i in range(3000):       # every other cluster is a hole
+                f.seek(2 * i * self.cluster)
+                f.write(bytes([1 + i % 255]) * self.cluster)
+            f.flush()
+            os.fsync(f.fileno())
+        self.vol.record("sparse")
+        r = defrag("-n", MNT)
+        self.assertIn("After (simulated)", r.stdout)
+        self.assertEqual(self.vol.verify_contents("sparse file"), [])
+        self.doCleanups()
+        self.vol.umount()
+        r = defrag("-a", self.vol.img)          # offline, reads the MFT itself
+        self.assertNotIn("corrupt", r.stdout + r.stderr)
+        self.vol.mount()
+
     def test_mft_zone_kept_free(self):
         """The driver accepts destinations in its MFT zone; ntfsdefrag keeps
         the zone behind $MFT (-z) free itself: no file gains clusters

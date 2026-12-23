@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """
 In-VM tests of the fs/ntfs online defragmentation ioctls:
-FS_IOC_GETFSMAP and NTFS_IOC_MOVE_CLUSTERS (plus FIEMAP).
+FS_IOC_GETFSMAP and NTFS_IOC_MOVE_RANGE (plus FIEMAP).
 
 Runs INSIDE the test VM as root (see run_kernel_tests.sh):
 
@@ -22,6 +22,7 @@ remount. dmesg must not contain any KASAN/lockdep/UBSAN/WARNING report.
 
 Results: WORKDIR/results.json and WORKDIR/test.log.
 """
+import ctypes
 import errno
 import hashlib
 import json
@@ -30,6 +31,7 @@ import os
 import random
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -458,16 +460,14 @@ class GetFsMapTests(Base):
             I.getfsmap_raw(fd, low=(0, 0, 0, 1, 0))            # file offset in the low key
         with self.assertRaises(OSError):
             I.getfsmap_raw(fd, low=(0, 1 << 20, 0, 0, 0), high=(0, 4096, 0, 0, 0))
-        # also works on a regular file descriptor and for an unprivileged user
-        fdf = os.open(MNT, os.O_RDONLY)
-        os.close(fdf)
+        # also works for an unprivileged user (who may not open the root
+        # directory with the default dmask, so the descriptor is inherited)
         pid = os.fork()
         if pid == 0:
             try:
                 os.setgid(65534)
                 os.setuid(65534)
-                fd2 = os.open(MNT, os.O_RDONLY)
-                I.getfsmap(fd2)
+                I.getfsmap(fd)
                 os._exit(0)
             except Exception:
                 os._exit(1)
@@ -566,6 +566,8 @@ class MoveTests(Base):
             f.truncate(64 * self.cluster)
             f.seek(10 * self.cluster)
             f.write(b"x" * self.cluster)
+            f.seek(50 * self.cluster)
+            f.write(b"y" * self.cluster)
         self.vol.record("sparse")
         sfd = self.open("sparse")
         os.fsync(sfd)
@@ -574,6 +576,11 @@ class MoveTests(Base):
         r = [x for x in self.vol.runs("sparse")]
         self.assertTrue(r)
         self.assertEqual(I.move_errno(sfd, r[0][0], lcn, 1), 1, "data of a sparse file")
+        # what is at its place already counts, also in front of a hole
+        r = merge(self.vol.runs("sparse"))[0]
+        err, moved = I.move_range(sfd, (r[0] + r[2] - 1) * self.cluster, 2 * self.cluster,
+                                  (r[1] + r[2] - 1) * self.cluster)
+        self.assertEqual((err, moved), (errno.EINVAL, self.cluster), "in place + hole")
         # resident file
         with open(self.vol.path("tiny"), "wb") as f:
             f.write(b"tiny")
@@ -606,6 +613,102 @@ class MoveTests(Base):
         self.vol.mount()
         # nothing changed by the failures
         self.assertEqual(merge(self.vol.runs(name)), runs)
+
+    def test_byte_arguments(self):
+        """start, len and physical are in bytes: each has to be a multiple of the
+        cluster size, sums that overflow are refused, and nothing is moved."""
+        fragment_volume(self.vol, big=("big1",))
+        fd = self.open("big1")
+        runs = merge(self.vol.runs("big1"))
+        v = runs[0][0] * self.cluster
+        dst = self.largest_free(4)[0] * self.cluster
+        c = self.cluster
+        top = 1 << 63
+        cases = [
+            ("start", (v + 1, c, dst)), ("start by a sector", (v + c // 2, c, dst)),
+            ("len", (v, c - 1, dst)), ("len past a cluster", (v, c + 1, dst)),
+            ("physical", (v, c, dst + 1)), ("physical by a sector", (v, c, dst + c // 2)),
+            ("start + len past 2^63", (top - c, 2 * c, dst)), ("start past 2^63", (top, c, dst)),
+            ("physical + len past 2^64", (v, 2 * c, 2 * top - c)), ("len 2^64 - cluster", (v, 2 * top - c, dst)),
+        ]
+        for what, args in cases:
+            self.assertEqual(I.move_range(fd, *args), (errno.EINVAL, 0), what)
+        self.assertEqual(merge(self.vol.runs("big1")), runs)
+        self.assertEqual(I.move_range(fd, v, c, dst), (0, c), "one cluster")
+
+    def test_resume_partly_moved(self):
+        """A request whose first part is already in place is finished by the same
+        call again: the part in place counts as moved, only the rest is copied."""
+        fragment_volume(self.vol, big=())
+        n = 24
+        with open(self.vol.path("resume"), "wb") as f:
+            f.write(random.Random(9).randbytes(n * self.cluster))
+        self.vol.record("resume")
+        fd = self.open("resume")
+        os.fsync(fd)
+        lcn, _n = self.largest_free(n)
+        self.assertEqual(I.move_clusters(fd, 0, lcn, 10), 10, "first part")
+        self.assertEqual(I.move_clusters(fd, 0, lcn, n), n, "the same request with the rest")
+        self.assertEqual(merge(self.vol.runs("resume")), [(0, lcn, n)])
+        self.assertEqual(I.move_clusters(fd, 0, lcn, n), n, "nothing left to do")
+
+    def set_highest_vcn(self, num, value):
+        """Change highest_vcn of the unnamed $DATA of record @num on the unmounted
+        volume.  Returns the old value and a function that puts the record back
+        (it cannot be parsed as it is then)."""
+        def write(raw):
+            pv = proto.Volume(self.vol.img, writable=True)
+            try:
+                pv.write_record(num, bytearray(raw))
+            finally:
+                pv.close()
+
+        pv = proto.Volume(self.vol.img)
+        try:
+            raw = bytearray(pv.read_record(num)[1])
+        finally:
+            pv.close()
+        before = bytes(raw)
+        a = struct.unpack_from("<H", raw, 0x14)[0]
+        while struct.unpack_from("<I", raw, a)[0] != 0xFFFFFFFF:
+            typ, length, nonres, name_len = struct.unpack_from("<IIBB", raw, a)
+            if typ == 0x80 and nonres and not name_len:
+                old = struct.unpack_from("<Q", raw, a + 24)[0]
+                struct.pack_into("<Q", raw, a + 24, value)
+                write(raw)
+                return old, lambda: write(before)
+            a += length
+        raise RuntimeError(f"no non-resident $DATA in record {num}")
+
+    def test_highest_vcn_zero(self):
+        """The driver reads an attribute in one extent with highest_vcn 0 (some
+        programs write that).  A move must not take it for one cluster: that
+        would cut the mapping pairs, and the rest of the file, off."""
+        fragment_volume(self.vol, big=())
+        n = 12
+        with open(self.vol.path("hvz"), "wb") as f:
+            f.write(random.Random(3).randbytes(n * self.cluster))
+        self.vol.record("hvz")
+        num = os.stat(self.vol.path("hvz")).st_ino
+        os.sync()
+        self.vol.umount()
+        old, restore = self.set_highest_vcn(num, 0)
+        self.assertEqual(old, n - 1)
+        self.vol.mount()
+        try:
+            fd = os.open(self.vol.path("hvz"), os.O_RDONLY)
+            try:
+                lcn, _n = self.largest_free(n)
+                self.assertEqual(I.move_errno(fd, 0, lcn, n), -errno.EOPNOTSUPP, "all of it")
+                self.assertEqual(I.move_errno(fd, 0, lcn, 1), -errno.EOPNOTSUPP, "the first cluster")
+                self.assertEqual(I.move_errno(fd, 3, lcn, 2), -errno.EOPNOTSUPP, "a part")
+            finally:
+                os.close(fd)
+        finally:
+            self.vol.umount()
+            restore()
+            self.vol.mount()
+        self.assertEqual(sha(self.vol.path("hvz")), self.vol.expected["hvz"])
 
     def test_metadata_files_refused(self):
         """$MFT, $Bitmap, ... opened through show_sys_files cannot be moved."""
@@ -832,6 +935,8 @@ class MoveTests(Base):
                 self.assertEqual(I.move_errno(fd, v, lcn, k), -errno.EIO)
                 self.assertEqual(sha(self.vol.path(name)), self.vol.expected[name])
                 load([])
+                # the record on the disk is not known to be right: no more moves
+                self.assertEqual(I.move_errno(fd, v, lcn, k), -errno.EIO, "the same again")
             finally:
                 os.close(fd)
             run(["umount", MNT])
@@ -911,6 +1016,10 @@ class MoveTests(Base):
         if not runs:
             self.skipTest("FIEMAP does not report named streams")
         lcn, n = self.largest_free(sum(r[2] for r in runs))
+        # flags that the base file got after the stream was opened count
+        if run(["chattr", "+i", base], check=False).returncode == 0:
+            self.assertEqual(I.move_errno(fd, 0, lcn, 1), -errno.EPERM, "immutable base file")
+            run(["chattr", "-i", base])
         pos = 0
         for v, _l, k in runs:
             self.assertEqual(I.move_clusters(fd, v, lcn + pos, k), k)
@@ -918,6 +1027,34 @@ class MoveTests(Base):
         I.drop_caches()
         with open(spelling, "rb") as f:
             self.assertEqual(f.read(), data)
+
+    def test_swap_stream(self):
+        """A named stream that is a swap file stays one when it is opened again."""
+        self.doCleanups()
+        self.vol.umount()
+        self.vol.mount_opts = ["-o", "streams_interface=windows"]
+        self.vol.mount()
+        base = self.vol.path("swapbase")
+        with open(base, "wb") as f:
+            f.write(b"base")
+        self.vol.record("swapbase")
+        spelling = base + ":swap"
+        with open(spelling, "wb") as f:
+            f.write(bytes(4 << 20))
+            os.fsync(f.fileno())
+        run(["mkswap", spelling])
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.swapon(spelling.encode(), 0):
+            self.skipTest(f"swapon: {os.strerror(ctypes.get_errno())}")
+        try:
+            fd = os.open(spelling, os.O_RDONLY)
+            try:
+                lcn, _n = self.largest_free(4)
+                self.assertEqual(I.move_errno(fd, 0, lcn, 1), -errno.ETXTBSY)
+            finally:
+                os.close(fd)
+        finally:
+            self.assertEqual(libc.swapoff(spelling.encode()), 0)
 
     def test_fuzz_moves(self):
         """Single-threaded: random file operations, each followed by a random

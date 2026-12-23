@@ -175,7 +175,7 @@ its usage with `--help`.
 | ntfs3_extent_records, ntfs3_readdir_large | fs/ntfs3: attribute lists and extents, large directories (need fs/ntfs3 built as configured by build_kernel.sh) |
 
 The suites run by `tests/run_kernel_tests.sh` need a kernel with the fs/ntfs
-online defragmentation series (`NTFS_IOC_MOVE_CLUSTERS`, `FS_IOC_GETFSMAP`);
+online defragmentation series (`NTFS_IOC_MOVE_RANGE`, `FS_IOC_GETFSMAP`);
 `SUITE=online` also needs an `ntfsdefrag` build (`NTFSDEFRAG`, and
 `NTFSDEFRAG_FI` for its fault-injection build).
 

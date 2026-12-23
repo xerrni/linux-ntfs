@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """
 Python bindings for the ioctls used by online NTFS defragmentation:
-FIEMAP, FS_IOC_GETFSMAP and NTFS_IOC_MOVE_CLUSTERS (fs/ntfs), plus small
+FIEMAP, FS_IOC_GETFSMAP and NTFS_IOC_MOVE_RANGE (fs/ntfs), plus small
 helpers (cluster size of an image, drop caches). Stdlib only, so it runs in
 the test VM with the host's python3.
 """
@@ -45,9 +45,9 @@ FMR_OF_SPECIAL_OWNER = 0x10
 FMR_OF_LAST = 0x20
 FMH_OF_DEV_T = 0x1
 
-MOVE = struct.Struct("=QQQQI12x")                # struct ntfs_move_clusters (48 bytes)
+MOVE = struct.Struct("=QQQQI12x")                # struct ntfs_move_range (48 bytes)
 NTFS_IOC_MAGIC = 0xEF
-NTFS_IOC_MOVE_CLUSTERS = _iowr(NTFS_IOC_MAGIC, 5, MOVE.size)
+NTFS_IOC_MOVE_RANGE = _iowr(NTFS_IOC_MAGIC, 5, MOVE.size)
 
 
 def fiemap(fd, start=0, length=(1 << 64) - 1, flags=FIEMAP_FLAG_SYNC, max_extents=None):
@@ -143,13 +143,29 @@ def free_extents(fd, cluster):
     return [(p // cluster, ln // cluster) for p, ln, owner, _f in getfsmap(fd) if owner == FMR_OWN_FREE]
 
 
-def move_clusters(fd, vcn, lcn, n, flags=0, reserved=0):
-    """NTFS_IOC_MOVE_CLUSTERS; returns the number of clusters moved, raises OSError."""
-    buf = bytearray(MOVE.pack(vcn, lcn, n, 0, flags))
+def move_range(fd, start, length, physical, flags=0, reserved=0):
+    """NTFS_IOC_MOVE_RANGE, in bytes. Returns (errno or 0, bytes at the new place)."""
+    # Python hands over a copy of small buffers, and does not return it after an
+    # error; above 1024 bytes the kernel gets the buffer itself
+    buf = bytearray(MOVE.pack(start, length, physical, 0, flags)) + bytes(2048)
     if reserved:
         struct.pack_into("=I", buf, 36, reserved)
-    fcntl.ioctl(fd, NTFS_IOC_MOVE_CLUSTERS, buf)
-    return MOVE.unpack(buf)[3]
+    err = 0
+    try:
+        fcntl.ioctl(fd, NTFS_IOC_MOVE_RANGE, buf)
+    except OSError as e:
+        err = e.errno
+    return err, MOVE.unpack_from(buf)[3]
+
+
+def move_clusters(fd, vcn, lcn, n, flags=0, reserved=0):
+    """move_range() in clusters; returns the number of clusters moved, raises OSError."""
+    cs = os.fstatvfs(fd).f_frsize
+    mask = (1 << 64) - 1
+    err, moved = move_range(fd, vcn * cs & mask, n * cs & mask, lcn * cs & mask, flags, reserved)
+    if err:
+        raise OSError(err, os.strerror(err))
+    return moved // cs
 
 
 def move_errno(fd, vcn, lcn, n, **kw):

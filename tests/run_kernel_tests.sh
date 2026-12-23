@@ -20,7 +20,7 @@
 # MEM / SMP / TIMEOUT (passed to run_vm.sh).
 # Exit status 0 only if every test passed; details in WORKDIR/test.log.
 # The move, online and crash suites need a kernel with the fs/ntfs online
-# defragmentation series (NTFS_IOC_MOVE_CLUSTERS, FS_IOC_GETFSMAP).
+# defragmentation series (NTFS_IOC_MOVE_RANGE, FS_IOC_GETFSMAP).
 #
 # Example:
 #   SUITE=move tests/run_kernel_tests.sh ../build-ntfs /var/tmp/move
