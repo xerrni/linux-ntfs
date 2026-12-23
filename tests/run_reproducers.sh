@@ -35,7 +35,7 @@ if [ $# = 0 ]; then
 	# short_copy_wb_drop needs a debug patch, ntfs3_* test another driver,
 	# btrfs_truncate and fstests_* other file systems.
 	not_run=" guest_lib.sh run_guest_script.sh run_kernel_tests.sh run_reproducers.sh \
-		bench_delalloc.sh writeback_alloc_time.sh writeback_fragmented_cost.sh \
+		bench_delalloc.sh bench_online_defrag.sh writeback_alloc_time.sh writeback_fragmented_cost.sh \
 		short_copy_wb_drop.sh ntfs3_extent_records.sh ntfs3_readdir_large.sh \
 		btrfs_truncate.sh fstests_btrfs.sh fstests_iomap.sh "
 	others=()

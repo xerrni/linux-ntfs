@@ -18,6 +18,8 @@ works on the disk /dev/vd<a+i>, each a copy of the same image:
   load     like online, with 4 KiB random reads and small synchronous writes of
            another program before it and while it runs
 
+With "+c" at its end (offline+c), a way uses ntfsdefrag -c. At the end each volume
+gets a new file as large as half of its free space, to see how it fares there.
 Prints one JSON line per way.
 """
 import hashlib
@@ -171,9 +173,27 @@ def report(dev):
             "free_extents": int(number(r"in (\d+) extents", t)), "largest_free": number(r"largest ([\d.]+ \S+?);", t)}
 
 
-def one(way, dev):
+def new_file(r):
+    """Write a file into the free space, and see in how many pieces it is."""
+    st = os.statvfs(MNT)
+    path, size = os.path.join(MNT, "new-file"), st.f_bavail * st.f_bsize // 2 >> 20
+    drop_caches()
+    t0 = time.monotonic()
+    with open(path, "wb") as f:
+        for i in range(size):
+            f.write(i.to_bytes(4, "little") * (1 << 18))
+        os.fsync(f.fileno())
+    r["new_mib"], r["new_write_mib_s"] = size, round(size / (time.monotonic() - t0), 1)
+    r["new_extents"] = extents(path)
+    _, t, _ = read_files([path])
+    r["new_read_mib_s"] = round(size / t, 1)
+
+
+def one(name, dev):
     global CLUSTER
-    r = {"way": way, "before": report(dev)}
+    way, _, compact = name.partition("+")
+    tool = [CFG["ntfsdefrag"], "-T0"] + (["-c"] if compact else [])
+    r = {"way": name, "before": report(dev)}
     run("mount", "-i", "-t", "ntfs", dev, MNT)
     CLUSTER = os.statvfs(MNT).f_bsize
     bad = sorted(p for p in files() if extents(p) > 1)
@@ -193,7 +213,7 @@ def one(way, dev):
         run("umount", MNT)
         plan = dev
     if plan:
-        t = run(CFG["ntfsdefrag"], "--plan", "-T0", plan).stdout
+        t = run(*tool, "--plan", plan).stdout
         r["plan_time"] = number(r"time: about (.*?) \(", t)
         r["plan_move"] = number(r"data to move: ([\d.]+ \S+);", t)
         r["plan_least"] = number(r"about ([\d.]+ \S+) cannot", t)
@@ -203,10 +223,11 @@ def one(way, dev):
         rewrite(bad)
     elif way == "load":
         with Load(good) as busy:
-            run(CFG["ntfsdefrag"], "-T0", MNT)
+            out = run(*tool, MNT).stdout
         r["load_busy"] = busy.result()
+        r["moves_failed"] = number(r"(\d+) moves failed", out)
     else:
-        run(CFG["ntfsdefrag"], "-T0", plan)
+        run(*tool, plan)
     os.sync()
     c1, d1 = os.times(), written(dev)
     r["seconds"] = round(time.monotonic() - t0, 1)
@@ -220,6 +241,9 @@ def one(way, dev):
     run("umount", MNT)
     r["after"] = report(dev)
     r["ntfsck"] = run(CFG["ntfsck"], "-n", dev, check=False).returncode
+    run("mount", "-i", "-t", "ntfs", dev, MNT)
+    new_file(r)
+    run("umount", MNT)
     return r
 
 

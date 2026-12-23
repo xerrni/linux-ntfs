@@ -7,10 +7,10 @@
 #   tests/bench_online_defrag.sh KERNEL_BUILD_DIR WORKDIR IMAGE [WAY...]
 #
 # IMAGE is a fragmented NTFS image; every WAY (online, offline, rewrite, load;
-# default all, see bench_online_defrag.py) gets a copy of its own. NTFSDEFRAG
-# and NTFSCK name the tools (default: found in PATH). IOPS (125) and BPS
-# (150000000) are the limits of each disk: 125 requests a second stand for the
-# 8 ms a hard disk needs to get to another place. RUNS (1) repeats everything.
+# default all, "+c" adds -c, see bench_online_defrag.py) gets a copy of its own.
+# NTFSDEFRAG and NTFSCK name the tools (default: found in PATH). IOPS (125) and
+# BPS (150000000) are the limits of each disk: 125 requests a second stand for
+# the 8 ms a hard disk needs to get to another place. RUNS (1) repeats it all.
 # MEM, SMP and TIMEOUT go to vm/run_vm.sh. Results: WORKDIR/bench-results.jsonl.
 #
 # Example:
