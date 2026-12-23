@@ -3,10 +3,9 @@
 # file of root from 64 KiB to 20000 bytes, with an allocation failure injected
 # at the 1st, 2nd, ... allocation. A truncate that fails but leaves the file
 # smaller should still clear the two bits, as one that works does. Counts how
-# often they stay, on btrfs and, for comparison, on ext4.
-#
-# Both keep the bits then on every kernel so far, so the script reports this
-# as KNOWN, not as BAD.
+# often they stay, on btrfs and, for comparison, on ext4. ext4 keeps them on
+# every kernel so far, so the script reports that as KNOWN, not as BAD. On btrfs
+# the new size must come with a new mtime as well.
 #
 #   truncate_mode.sh SCRATCH_DIR
 #
@@ -39,11 +38,14 @@ for fs, mkfs in ("btrfs", "mkfs.btrfs -q -f"), ("ext4", "mkfs.ext4 -q -F"):
     res = collections.Counter()
     sh(f"truncate -s 1G {img}; {mkfs} {img}; mount -o loop {img} {m}")
     for n in range(1, 200):
+        # so that the number of allocations does not depend on the last round
+        sh(f"umount {m}; mount -o loop {img} {m}")
         f = f"{m}/f{n}"
         fd = os.open(f, os.O_RDWR | os.O_CREAT, 0o644)
         os.pwrite(fd, b"A" * OLD, 0)
         os.fsync(fd)
         os.fchmod(fd, 0o6777)
+        os.utime(fd, (1, 1))
         r, w = os.pipe()
         pid = os.fork()
         if pid == 0:
@@ -70,12 +72,14 @@ for fs, mkfs in ("btrfs", "mkfs.btrfs -q -f"), ("ext4", "mkfs.ext4 -q -F"):
         if left != "0":
             break
         bits = "bits kept" if st.st_mode & (stat.S_ISUID | stat.S_ISGID) else "bits cleared"
+        if st.st_size != OLD and st.st_mtime == 1:
+            bits += ", old mtime"
         res[f"errno {err}, size {st.st_size}, {bits}"] += 1
         os.unlink(f)
         if os.statvfs(m).f_flag & os.ST_RDONLY:
             sh(f"umount {m}; {mkfs} {img}; mount -o loop {img} {m}")
     sh(f"umount {m}")
-    kept = sum(v for k, v in res.items() if "bits kept" in k and f"size {NEW}" in k and not k.startswith("errno 0"))
-    print(f"RESULT S {fs}: KNOWN {kept} failed truncates left the file smaller with the bits: {dict(res)}")
+    kept = sum(v for k, v in res.items() if ("bits kept" in k or "old mtime" in k) and f"size {NEW}" in k and not k.startswith("errno 0"))
+    print(f"{'BAD' if kept and fs == 'btrfs' else 'RESULT'} S {fs}: {'KNOWN ' if fs == 'ext4' else ''}{kept} failed truncates left the file smaller with the bits or the old mtime: {dict(res)}")
 PY
 echo "=== end"

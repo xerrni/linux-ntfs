@@ -17,9 +17,19 @@
 #   partial  extend the file to 32 KiB, drop the inode from memory, fsync the
 #            file and use a copy of the device taken then, as after a crash,
 #   crash    sync with the file still open, and use a copy of the device taken
-#            then: whatever size the file has there, extend it from that, or
+#            then: whatever size the file has there, extend it from that,
 #   crash0   the same for open(O_RDWR | O_TRUNC), with the writeback of the first
 #            8 KiB on its way,
+#   fsync    fsync the file, which fails to allocate too, and use a copy of the
+#            device taken then: if fsync works, the new size must be there (this
+#            one truncates to 16384 bytes),
+#   rename   rename the file, fsync another one and use a copy of the device
+#            taken then (also once after a truncate that works, where every
+#            kernel so far can bring back old data: reported as KNOWN),
+#   encoded  put 1000 bytes at the start with BTRFS_IOC_ENCODED_WRITE and go on
+#            like crash (this one truncates to 1000 bytes), or
+#   send     make the subvolume read-only with the file still open and send it:
+#            that must fail or send what a remount shows,
 # and mount again: the bytes past the new size must be zeroes (but for what was
 # written) and "btrfs check" must find nothing.
 #
@@ -41,7 +51,7 @@ done
 echo 0 > /sys/kernel/debug/fail_page_alloc/min-order
 echo "=== L"
 python3 - "$W" <<'PY'
-import ctypes, os, subprocess, sys
+import ctypes, fcntl, os, struct, subprocess, sys, zlib
 libc = ctypes.CDLL(None)
 W = sys.argv[1]
 img, m = f"{W}/l.img", f"{W}/mnt"
@@ -62,19 +72,30 @@ def clear(nth):
 
 res, hit = {}, {}
 for feat in "no-holes", "^no-holes":
-    for how in os.environ.get("HOW", "extend,fresh,write,append,evict,closed,path,otrunc,falloc,partial,crash,crash0").split(","):
-        NEW = {"falloc": 16384, "otrunc": 0, "crash0": 0}.get(how, 20000)
+    for how in os.environ.get("HOW", "extend,fresh,write,append,evict,closed,path,otrunc,falloc,partial,crash,crash0,fsync,rename,encoded,send").split(","):
+        NEW = {"falloc": 16384, "fsync": 16384, "encoded": 1000, "otrunc": 0, "crash0": 0}.get(how, 20000)
         for n in range(int(os.environ.get("FROM", 1)), 200):
             sh(f"umount {m}; rm -f {img}; truncate -s 1G {img}; mkfs.btrfs -q -f -O {feat} {img}; mount -o loop {img} {m}")
             if not os.path.ismount(m):
                 sys.exit("BAD L cannot mount btrfs")
-            fd = os.open(f"{m}/f", os.O_RDWR | os.O_CREAT, 0o644)
+            sub = m
+            if how == "send":
+                sub = f"{m}/s"
+                sh(f"btrfs subvolume create {sub}")
+            fd = os.open(f"{sub}/f", os.O_RDWR | os.O_CREAT, 0o644)
             os.pwrite(fd, data, 0)
             if how == "fresh":
                 libc.sync_file_range(fd, ctypes.c_long(0), ctypes.c_long(0), 2)
             else:
                 os.fsync(fd)
-                os.pwrite(fd, data[:8192], 0)
+                if how not in ("fsync", "rename"):
+                    os.pwrite(fd, data[:8192], 0)
+            if how == "fsync":
+                os.sync()    # so that fsync finds nothing to do for the inode
+            if how == "rename":
+                os.sync()    # the first fsync commits, this one logs the extents
+                os.pwrite(fd, data, 0)
+                os.fsync(fd)
             if how == "partial":
                 os.sync()    # commit, so that a log replay finds the old extent
                 os.pwrite(fd, data[:8192], 0)
@@ -107,22 +128,69 @@ for feat in "no-holes", "^no-holes":
                 break
             if os.statvfs(m).f_flag & os.ST_RDONLY:
                 kind = "aborted"
-            elif not err:
+            elif not err and not (how == "rename" and n == 1):
                 kind = "ok"
             else:
-                size = os.stat(f"{m}/f").st_size
-                kind = f"errno {err}, size {size}"
+                size = os.stat(f"{sub}/f").st_size
+                kind = f"errno {err}, size {size}" if err else "KNOWN truncate worked"
                 want = data[:size]
-                if how in ("crash", "crash0"):
-                    os.sync()
+                name = f"{m}/f"
+                if how in ("crash", "crash0", "fsync", "rename", "encoded"):
+                    durable = False
+                    if how == "fsync":
+                        nth = os.open("/proc/thread-self/fail-nth", os.O_RDWR)
+                        os.write(nth, b"1")
+                        try:
+                            os.fsync(fd)
+                            durable = True
+                        except OSError:
+                            kind += ", fsync fails"
+                        clear(nth)
+                        os.close(nth)
+                    elif how == "rename":
+                        name = f"{m}/g"
+                        os.rename(f"{m}/f", name)
+                        other = os.open(f"{m}/h", os.O_RDWR | os.O_CREAT, 0o644)
+                        os.pwrite(other, b"h", 0)
+                        os.fsync(other)
+                        os.close(other)
+                    elif how == "encoded":
+                        z = zlib.compress(data[:4096])
+                        buf = ctypes.create_string_buffer(z, len(z))
+                        iov = ctypes.create_string_buffer(struct.pack("QQ", ctypes.addressof(buf), len(z)))
+                        arg = struct.pack("QQqQQQQII64x", ctypes.addressof(iov), 1, 0, 0, 1000, 4096, 0, 1, 0)
+                        try:
+                            fcntl.ioctl(fd, 0x40809440, arg)
+                        except OSError as e:
+                            kind += f", encoded write errno {e.errno}"
+                    if how not in ("fsync", "rename"):
+                        os.sync()
                     sh(f"cp --sparse=always {img} {img}.crash")
                     os.close(fd)
                     sh(f"umount {m}; mv {img}.crash {img}; mount -o loop {img} {m}")
-                    fd = os.open(f"{m}/f", os.O_RDWR)
+                    if not os.path.exists(name):    # the rename is not on disk
+                        name = f"{m}/f"
+                    fd = os.open(name, os.O_RDWR)
                     size = os.fstat(fd).st_size
                     kind += f", {size} after the crash"
+                    if durable and size != NEW:
+                        kind += ", BAD fsync worked but the size is not there"
                     os.ftruncate(fd, OLD)
                     want = data[:size] + bytes(OLD - size)
+                elif how == "send":
+                    sh(f"btrfs property set -ts {sub} ro true")
+                    rc = sh(f"btrfs send -f {img}.send {sub}").returncode
+                    os.close(fd)
+                    sh(f"umount {m}; mount -o loop {img} {m}; mkdir {m}/r")
+                    kind += ", send fails" if rc else ", sent"
+                    if not rc:
+                        sh(f"btrfs receive -f {img}.send {m}/r")
+                        got = [open(f"{d}/f", "rb").read() for d in (sub, f"{m}/r/s")]
+                        if got[0] != got[1]:
+                            kind += f", BAD {sum(a != b for a, b in zip(*got))} bytes differ in what was sent"
+                    name = f"{sub}/f"
+                    fd = os.open(name, os.O_RDONLY)
+                    want = data[:os.fstat(fd).st_size]
                 elif size == NEW and how in ("extend", "fresh"):
                     os.ftruncate(fd, OLD)
                     want = data[:NEW] + bytes(OLD - NEW)
@@ -172,7 +240,11 @@ for feat in "no-holes", "^no-holes":
                     sh(f"cp --sparse=always {img} {img}.crash; umount {m}; mv {img}.crash {img}; mount -o loop {img} {m}")
                 else:
                     sh(f"umount {m}; mount -o loop {img} {m}")
-                got = open(f"{m}/f", "rb").read()
+                got = open(name, "rb").read()
+                end = min(-(-NEW // 4096) * 4096, size)
+                if "after the crash" in kind and got[NEW:end] == bytes(max(end - NEW, 0)):
+                    # the truncate can have written its last block already
+                    want = want[:NEW] + got[NEW:end] + want[max(end, NEW):]
                 if got != want:
                     kind += f", BAD {sum(a != b for a, b in zip(got, want))} bytes of old data after a mount"
                 sh(f"umount {m}")
@@ -186,7 +258,7 @@ for feat in "no-holes", "^no-holes":
 sh(f"umount {m}")
 bad = 0
 for (feat, how, kind), ns in res.items():
-    b = "BAD" in kind or "check:" in kind
+    b = ("BAD" in kind or "check:" in kind) and not kind.startswith("KNOWN")
     bad += b * len(ns)
     print(f"{'BAD' if b else 'RESULT'} L {feat} {how}: {kind} (nth {ns})")
 print(f"RESULT L: bad={bad}, failure reached: {hit}")
