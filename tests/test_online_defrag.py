@@ -92,6 +92,48 @@ class OnlineTests(T.Base):
         self.assertGreater(max(f[1] for f in free_after), max(f[1] for f in free_before))
         self.assertEqual(self.vol.verify_contents("after online -c"), [])
 
+    def test_files_in_a_circle(self):
+        """
+        Large files with many fragments fill most of the volume, so they have to
+        make room for each other, and get even more fragments on the way.  This
+        must not end with ENOSPC, which would leave them as they are.
+        """
+        pieces, big, spare = 64, 4, []
+        size = max(int(self.vol.size * 0.7) // (pieces * big), self.cluster)
+        size -= size % self.cluster
+        names = [f"circle{i}" for i in range(big)]
+        files = [open(self.vol.path(n), "wb") for n in names]
+        for k in range(pieces):
+            for i, f in enumerate(files):
+                f.write(random.Random(k * big + i).randbytes(size))
+                f.flush()
+                os.fsync(f.fileno())
+            if k % 4 == 0:
+                spare.append(f"spare{k}")
+                with open(self.vol.path(spare[-1]), "wb") as f:
+                    f.write(bytes(size))
+                    os.fsync(f.fileno())
+        for f in files:
+            f.close()
+        for n in names:
+            self.vol.record(n)
+        for n in spare:
+            os.unlink(self.vol.path(n))
+        os.sync()
+        before = frag_count(self.vol, names)
+        self.assertGreater(min(before.values()), 40, before)
+        defrag("-v", *self.circle_args, MNT)
+        after = frag_count(self.vol, names)
+        log(f"c{self.cluster}: fragments {before} -> {after}")
+        self.assertEqual(max(after.values()), 1, after)
+        self.assertEqual(self.vol.verify_contents("after a circle"), [])
+
+    circle_args = ()
+
+    def test_files_in_a_circle_compact(self):
+        self.circle_args = ("-c",)
+        self.test_files_in_a_circle()
+
     def test_analyze_and_simulate_change_nothing(self):
         names = make_fragmented(self.vol)
         snap = layout(self.vol, names)
@@ -240,8 +282,12 @@ class OnlineTests(T.Base):
         self.assertEqual(self.vol.verify_contents("after the second run"), [])
 
     def test_refused_move_enospc(self):
-        """The new runlist does not fit into the MFT records."""
-        self._refused_then_finished(errno.ENOSPC, 1)
+        """The new runlist does not fit into the MFT records: the rest of the file
+        moves first, which makes room, and then this part again."""
+        names, r = self._refused(errno.ENOSPC, 1)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("moves failed", r.stdout)
+        self.assertTrue(all(v == 1 for v in frag_count(self.vol, names).values()))
 
     def test_refused_move_einval(self):
         """The file changed between the check and the move."""
@@ -358,6 +404,35 @@ class OnlineTests(T.Base):
         self.assertTrue(all(v == 1 for v in after.values()), after)
         T.I.drop_caches()
         self.assertEqual({p: sha(self.vol.path(p)) for p in ads}, want)
+
+    def test_growing_file(self):
+        """A log that grows takes the free clusters behind it, which the plan
+        wants too. The run loses a move, not the files that wait for it, on a
+        volume so full that most of them wait for others."""
+        names = [f"big{i}" for i in range(12)]
+        T.fragment_volume(self.vol, fill=0.35, big=tuple(names), big_size=int(self.vol.size * 0.04))
+        stop = threading.Event()
+        log_path = self.vol.path("growing.log")
+
+        def grow():
+            with open(log_path, "ab", buffering=0) as f:
+                while not stop.is_set():
+                    f.write(b"x" * self.vol.cluster)
+                    os.fsync(f.fileno())
+                    stop.wait(0.02)
+
+        thread = threading.Thread(target=grow)
+        thread.start()
+        try:
+            time.sleep(0.2)
+            defrag("-v", MNT)
+        finally:
+            stop.set()
+            thread.join()
+        with open(log_path, "rb") as f:
+            self.assertEqual(f.read().strip(b"x"), b"")
+        self.assertEqual({k: v for k, v in frag_count(self.vol, names).items() if v > 1}, {})
+        self.assertEqual(self.vol.verify_contents("after a run beside a growing file"), [])
 
     def test_under_load(self):
         """Online defragmentation while files are created, appended, rewritten and deleted."""

@@ -440,11 +440,11 @@ class GetFsMapTests(Base):
         # a low key on an earlier device (0 = any) starts at the beginning
         _of, _n, recs3 = I.getfsmap_raw(fd, low=(0, whole[1][0], 0, 0, 0), count=1)
         self.assertEqual(recs3[0][2], 0)
-        # a high key on an earlier device, a low key on a later one: nothing
-        _of, n, _r = I.getfsmap_raw(fd, high=(dev - 1, 1 << 62, 0, 0, 0))
-        self.assertEqual(n, 0)
-        _of, n, _r = I.getfsmap_raw(fd, low=(dev + 1, 0, 0, 0, 0))
-        self.assertEqual(n, 0)
+        # another device is an error, as on ext4 and xfs
+        for keys in ({"high": (dev - 1, 1 << 62, 0, 0, 0)}, {"low": (dev + 1, 0, 0, 0, 0)}):
+            with self.assertRaises(OSError) as cm:
+                I.getfsmap_raw(fd, **keys)
+            self.assertEqual(cm.exception.errno, errno.EINVAL, keys)
         # beyond the end of the volume: nothing
         _of, n, _r = I.getfsmap_raw(fd, low=(dev, 1 << 60, 0, 0, 0))
         self.assertEqual(n, 0)
