@@ -5,6 +5,7 @@ ntfs_compressed_stages 694
 hole_fill_stale 368
 sparse_cu_crafted 464
 stale_wb_race 245
+stale_wb_pass 90
 readahead_past_runlist 180
 delalloc_zero_race 123
 sparse_cu_rw 121

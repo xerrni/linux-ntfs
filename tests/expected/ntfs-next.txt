@@ -64,6 +64,7 @@ slab_cache_names pass
 sparse_cu_crafted pass
 sparse_cu_read pass
 sparse_cu_rw pass
+stale_wb_pass fail
 stale_wb_race fail
 stale_write_mapping fail
 # init_extend_stale: a write raises initialized_size before its copy and
