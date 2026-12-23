@@ -137,7 +137,7 @@ its usage with `--help`.
 | ntfs_compressed_gap | a write past the initialized size of a compressed file leaves zeroes before it, whatever the clusters there hold; a small resident compressed file gets one compression block of allocated size, not 4 GiB |
 | ntfs_compressed_xattr_race | compressed writes hold mrec_lock while they replace the attribute list that getxattr() in other processes walks (KASAN) |
 | truncate_shrink_failure | a shrinking truncate that fails part way (injected ENOMEM in the shrink) leaves a file that loads after a remount, with the old or the new size and its data below the new size |
-| delalloc_tail_zero_failure | a short buffered write whose zeroing of the rest of its cluster fails (injected ENOMEM) makes the next fsync() fail |
+| delalloc_tail_zero_failure | a short buffered write whose zeroing of the rest of its cluster fails (injected ENOMEM) makes the next fsync() fail, and does not make the volume read-only with errors=remount-ro |
 | delalloc_partial_cluster | a cluster that a short buffered write could not zero to its end (injected ENOMEM) shows no old disk contents after later writes dirtied one block of each of its pages |
 | delalloc_error_rewrite | after a cluster that writeback could not allocate (injected ENOMEM), 64 MiB of later writes reach the disk once, and the failed cluster, moved by an inserted range, shows no old disk contents |
 | delalloc_writeback_error | a cluster that writeback could not allocate (injected ENOMEM) shows no old disk contents after a later 512-byte write to each of its pages |

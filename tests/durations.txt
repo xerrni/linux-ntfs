@@ -21,7 +21,7 @@ delalloc_alloc_failure 34
 mmap_store_after_extend 30
 truncate_shrink_failure 20
 delalloc_partial_fail 16
-delalloc_tail_zero_failure 14
+delalloc_tail_zero_failure 30
 delalloc_failed_write 13
 sparse_cu_read 12
 delalloc_accounting 11

@@ -22,6 +22,10 @@
 # With clusters larger than a page at least one attempt must hit it.  With
 # smaller ones the rest of the cluster lies in the folio the copy stopped
 # in, so the zeroing may allocate nothing that can fail.  Then ntfsck -n.
+# Then the same with errors=remount-ro: the failure is no error of the volume,
+# since writeback zeroes the cluster, so another file must still take a write
+# and an fsync().  An injected failure elsewhere may make the volume read-only;
+# the test then goes on with the next one on a fresh volume.
 # Needs CONFIG_FAULT_INJECTION, FAILSLAB, FAIL_PAGE_ALLOC and
 # FAULT_INJECTION_DEBUG_FS (the "debug" flavour of build_kernel.sh).
 . "$HARNESS/guest_lib.sh"
@@ -36,15 +40,22 @@ echo 0 > /sys/kernel/debug/fail_page_alloc/min-order
 # by default
 echo N > /sys/kernel/debug/fail_page_alloc/ignore-gfp-highmem
 IMG=/mnt/tailzero.img
+NEXT=/mnt/tailzero.next
 for cs in $CLUSTERS; do
+for opt in continue remount-ro; do
 	tag="tail zero failure c$cs"
+	[ $opt = continue ] || tag="$tag errors=$opt"
 	mark "$tag"
+	echo "1 0" > $NEXT
+while :; do
 	rm -f $IMG; truncate -s 64M $IMG
-	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
-	mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount"; continue; }
-	if python3 - "$M"/f "$cs" <<'PY'; then echo "PASS: $tag"; else fail "$tag"; fi
+	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; break; }
+	mount -i -t ntfs -o loop,errors=$opt $IMG "$M" || { fail "$tag mount"; break; }
+	python3 - "$M"/f "$cs" $opt $NEXT <<'PY'
 import ctypes, errno, mmap, os, re, sys, time
 path, cs = sys.argv[1], int(sys.argv[2])
+ro = sys.argv[3] == "remount-ro"
+first, before = map(int, open(sys.argv[4]).read().split())	# where to go on, hits so far
 size = 16 * cs
 off = 4 * cs
 length = max(2 * cs + cs // 2, 16384)	# longer than COPY
@@ -93,8 +104,18 @@ def fsync_err(fd):
         return e.errno
 
 fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
-hits = bad = 0
-for n in range(1, 2000):
+hits, bad = before, 0
+other = os.open(path + ".other", os.O_RDWR | os.O_CREAT, 0o644)
+def writable():
+    try:
+        os.pwrite(other, b"o" * 4096, 0)
+        os.fsync(other)
+        return True
+    except OSError as e:
+        if e.errno != errno.EROFS:
+            raise
+        return False
+for n in range(first, 2000):
     # a hole from OFF on, initialized_size at the end of the file
     os.ftruncate(fd, 0)
     os.ftruncate(fd, size)
@@ -118,10 +139,10 @@ for n in range(1, 2000):
     # only the zeroing calls iomap_zero_range() under ->iomap_end()
     if not re.search(r"ntfs_(buffered_)?write_iomap_end|ntfs_write_iomap_next",
                      trace) or \
-            "iomap_zero_range" not in trace:
-        continue
-    if "Failed to zero [" not in log:	# iomap got over the failure
-        print(f"fail-nth {n}: the zeroing recovered from the failure")
+            "iomap_zero_range" not in trace or "Failed to zero [" not in log:
+        if ro and not writable():
+            open(sys.argv[4], "w").write(f"{n + 1} {hits}")
+            sys.exit(4)
         continue
     hits += 1
     err = fsync_err(fd)
@@ -134,6 +155,9 @@ for n in range(1, 2000):
     if not err:
         print(f"FAIL: fail-nth {n}: fsync() did not report the failed zeroing")
         bad += 1
+    if ro and not writable():
+        print(f"FAIL: fail-nth {n}: the failed zeroing made the volume read-only")
+        sys.exit(1)
 print(f"{n - 1} fault sites in the write, {hits} of them in the zeroing")
 os.close(fd)
 need = cs > mmap.PAGESIZE
@@ -141,9 +165,14 @@ if need and not hits:
     print("FAIL: no injected failure reached iomap_zero_range() under the write's ->iomap_end()")
 sys.exit(1 if bad or (need and not hits) else 0)
 PY
+	rc=$?
 	umount "$M"
-	run_ntfsck $IMG "tailzero-c$cs"
+	[ "$rc" = 4 ] || break
 done
-rm -f $IMG
+	if [ "$rc" = 0 ]; then echo "PASS: $tag"; else fail "$tag"; fi
+	run_ntfsck $IMG "tailzero-c$cs-$opt"
+done
+done
+rm -f $IMG $NEXT
 DMESG_IGNORE="${DMESG_IGNORE:+$DMESG_IGNORE|}FAULT_INJECTION" dmesg_check
 echo "### done"
