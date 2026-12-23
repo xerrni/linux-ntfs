@@ -21,12 +21,19 @@ fd = os.open(f, os.O_RDWR | os.O_CREAT, 0o644)
 os.pwrite(fd, b"a" * cs, 0)
 if how == "allocated" and libc.sync_file_range(fd, 0, 4096, 7):
     sys.exit("FAIL sync_file_range")
-m = mmap.mmap(fd, cs)
-m[2 * 4096]
 libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
-if libc.madvise(ctypes.addressof(ctypes.c_char.from_buffer(m)) + 2 * 4096, 4096, 100):
-    print("SKIP madvise: " + os.strerror(ctypes.get_errno()))
-    sys.exit()
+pid = os.fork()         # the kernel kills the process that has the bad page
+if pid == 0:
+    m = mmap.mmap(fd, cs)
+    m[2 * 4096]
+    addr = ctypes.addressof(ctypes.c_char.from_buffer(m)) + 2 * 4096
+    if libc.madvise(addr, 4096, 100):
+        print("madvise: " + os.strerror(ctypes.get_errno()), flush=True)
+        os._exit(1)
+    os._exit(0)
+status = os.waitpid(pid, 0)[1]
+if status and not os.WIFSIGNALED(status):
+    sys.exit("FAIL no memory error injected")
 for _ in range(2):      # the first one reports the lost page
     try:
         os.fsync(fd)
