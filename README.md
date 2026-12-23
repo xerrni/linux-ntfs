@@ -156,6 +156,7 @@ its usage with `--help`.
 | collapse_whole_fragmented | collapse range over a whole fragmented file removes its extent records, so that deleting it does not free clusters of other files |
 | stream_leak_dirty_runlist | deleting a file right after writeback allocated its clusters also frees its named streams |
 | compressed_disable_sparse | a compressed file can be written with the mount option disable_sparse and loses no clusters |
+| compressed_old_eof_data | old bytes past the end of a compressed file, in its last block, do not become file data |
 | vdl_short_copy | a buffered write past the initialized size whose copy stops inside a block, with the folio written back and dropped before it goes on, keeps what it has copied |
 | vdl_write_stale | a buffered write into a cluster past the initialized size of a file (as Windows leaves them) does not let a page fault read the cluster's old data while its copy is blocked, also when a direct write goes on through the page cache; fails on ntfs-next and with the delalloc series |
 | zero_gap_race | the zeroing of the gap before a write past the end of a file keeps the bytes before an unaligned old end, also when their cluster is written back and dropped meanwhile |
