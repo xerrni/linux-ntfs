@@ -14,11 +14,13 @@ for cs in ${COMP_CLUSTERS:-512 4096}; do
 	rm -f $IMG; truncate -s 64M $IMG
 	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "$tag mkntfs"; continue; }
 	mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag mount"; continue; }
-	if python3 "$HARNESS"/compressed_flag_dio_race.py "$M" "${RACE_SECONDS:-15}"; then
+	if python3 "$HARNESS"/compressed_flag_dio_race.py "$M" "${RACE_SECONDS:-15}" > "$W"/cfdr.txt; then
 		echo "PASS: $tag"
+		grep -q ' 0 hits' "$W"/cfdr.txt && echo "NOTE: $tag: no round hit the race"
 	else
 		fail "$tag"
 	fi
+	cat "$W"/cfdr.txt
 	umount "$M"
 	run_ntfsck $IMG "comp-flag-c$cs"
 done

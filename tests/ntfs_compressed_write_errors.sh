@@ -24,6 +24,8 @@
 #          Then one byte is written 128 KiB further on: the bytes between the
 #          size that was reached and that byte must read as zeroes, not as the
 #          data of the failed append.
+#          The caches are dropped in between, because the read of the block can
+#          meet stale pages of the block device (ntfs_compressed_reread.sh).
 # Needs the "debug" flavour of build_kernel.sh (fault injection).  Cluster
 # sizes: $COMP_CLUSTERS (default "512 4096"; compression needs <= 4 KiB).
 . "$HARNESS/guest_lib.sh"
@@ -181,6 +183,9 @@ PY
 import os, sys
 m = sys.argv[1]
 NTH = os.open("/proc/thread-self/fail-nth", os.O_RDWR)
+def drop():
+    with open("/proc/sys/vm/drop_caches", "w") as f:
+        f.write("3")
 bad = failed = 0
 for n in range(1, 1000):
     p = f"{m}/g"
@@ -199,10 +204,10 @@ for n in range(1, 1000):
         left = 1
     os.pwrite(NTH, b"0", 0)
     failed += r < 0
+    drop()                      # else see tests/ntfs_compressed_reread.sh
     os.pwrite(fd, b"c", 5000 + (128 << 10))
     os.fsync(fd)
-    with open("/proc/sys/vm/drop_caches", "w") as f:
-        f.write("3")
+    drop()
     got = os.pread(fd, 1 << 20, 0)
     want = b"a" * 5000 + b"b" * max(r, 0)
     want = want.ljust(5000 + (128 << 10), b"\0") + b"c"
