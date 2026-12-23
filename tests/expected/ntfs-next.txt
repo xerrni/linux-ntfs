@@ -127,3 +127,4 @@ stream_falloc_fault fail
 truncate_delalloc_fault fail
 compressed_flag_dio_race pass
 too_many_clusters pass
+falloc_resident pass

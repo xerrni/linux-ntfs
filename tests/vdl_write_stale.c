@@ -13,7 +13,11 @@
  * one at OFFSET. What it has written by then must read back, also after it
  * was written back and dropped from the page cache, during the write and after.
  *
- * Usage: vdl_write_stale FILE OFFSET CLUSTER_SIZE [AHEAD]
+ * With TAIL, the write is a direct one and goes on for TAIL bytes after the
+ * cluster at OFFSET. A hole in FILE before OFFSET makes it go on through the
+ * page cache, where it blocks.
+ *
+ * Usage: vdl_write_stale FILE OFFSET CLUSTER_SIZE [AHEAD [TAIL]]
  * FILE exists, its initialized size is 0. OFFSET must be page and cluster
  * aligned. Exit status 0 when nothing of the old data shows and the file
  * reads back right, 1 when it shows or the data is wrong, 2 on a setup
@@ -102,19 +106,22 @@ int main(int argc, char **argv)
 	struct uffd_msg msg;
 	struct pollfd pfd;
 	unsigned char *buf, *fill, *file;
-	size_t cs, len, i, ahead, stale = 0, lost = 0, bad;
+	size_t cs, len, i, ahead, tail, stale = 0, lost = 0, bad;
 	off_t pos;
-	int fd, uffd, status, dc, tries;
+	int fd, wfd, uffd, status, dc, tries;
 	pid_t pid;
 
-	if (argc != 4 && argc != 5)
+	if (argc < 4 || argc > 6)
 		return 2;
 	pos = atoll(argv[2]);
 	cs = atoll(argv[3]);
 	len = (cs + pg - 1) / pg * pg;	/* the source and the mapping */
-	ahead = argc == 5 ? atoll(argv[4]) * len : 0;
+	ahead = argc >= 5 ? atoll(argv[4]) * len : 0;
+	tail = argc == 6 ? atoll(argv[5]) : 0;
+	len = (cs + tail + pg - 1) / pg * pg;
 	fd = open(argv[1], O_RDWR);
-	if (fd < 0)
+	wfd = open(argv[1], O_RDWR | (tail ? O_DIRECT : 0));
+	if (fd < 0 || wfd < 0)
 		die("open");
 
 	/* the source of the second write faults through userfaultfd */
@@ -142,7 +149,7 @@ int main(int argc, char **argv)
 	if (ahead && ioctl(uffd, UFFDIO_COPY, &copy))
 		die("UFFDIO_COPY");
 
-	struct child_args args = { fd, buf, ahead + cs, pos - ahead };
+	struct child_args args = { wfd, buf, ahead + cs + tail, pos - ahead };
 	size_t stack_size = 1 << 20;
 	char *stack = mmap(NULL, stack_size, PROT_READ | PROT_WRITE,
 			   MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
@@ -157,6 +164,7 @@ int main(int argc, char **argv)
 	if (poll(&pfd, 1, 10000) != 1 || read(uffd, &msg, sizeof(msg)) != sizeof(msg))
 		die("waiting for the fault");
 
+	len = (cs + pg - 1) / pg * pg;
 	/*
 	 * The writer holds the inode lock and blocks before its copy. Drop
 	 * the cluster from the page cache, unless the write left it dirty.
@@ -194,6 +202,7 @@ int main(int argc, char **argv)
 		munmap(file, ahead);
 	}
 
+	len = (cs + tail + pg - 1) / pg * pg;
 	copy.dst = (unsigned long)buf + ahead;
 	copy.src = (unsigned long)fill + ahead;
 	copy.len = len;
@@ -206,13 +215,13 @@ int main(int argc, char **argv)
 		return 2;
 	}
 
-	bad = check(fd, pos - ahead, ahead + cs, "page cache");
+	bad = check(fd, pos - ahead, ahead + cs + tail, "page cache");
 	if (fsync(fd))
 		die("fsync");
 	dc = open("/proc/sys/vm/drop_caches", O_WRONLY);
 	if (dc < 0 || write(dc, "3\n", 2) != 2)
 		die("drop_caches");
 	close(dc);
-	bad += check(fd, pos - ahead, ahead + cs, "disk");
+	bad += check(fd, pos - ahead, ahead + cs + tail, "disk");
 	return stale || lost || bad ? 1 : 0;
 }
