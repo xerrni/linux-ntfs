@@ -19,8 +19,9 @@
 # otherwise turn on speculation mitigations, which cost a lot in a nested VM
 # and do not matter to the tests.
 # MEM (3G), SMP (2), TIMEOUT (1800 s) and APPEND (more of the
-# kernel command line) size the VM. Needs KVM access and gcc with a static
-# libc (for the init program), not root. Output: WORKDIR/console.log.
+# kernel command line) size the VM. QEMU_ARGS adds options, such as a disk.
+# Needs KVM access and gcc with a static libc (for the init program), not root.
+# Output: WORKDIR/console.log.
 #
 # Example:
 #   KERNEL=../build/arch/x86/boot/bzImage MODULES=none vm/run_vm.sh /var/tmp/vmtest
@@ -62,9 +63,10 @@ if [ -n "${VM_WRAP-unset}" ]; then
 		wrap=(build-slot idle --)
 	fi
 fi
+read -ra extra <<< "${QEMU_ARGS:-}"
 "${wrap[@]}" timeout "${TIMEOUT:-1800}" qemu-system-x86_64 -enable-kvm -cpu host -m "${MEM:-3G}" -smp "${SMP:-2}" -nographic -no-reboot \
 	-kernel "$kernel" -initrd "$work/initramfs.cpio" \
 	-append "console=ttyS0 panic=-1 loglevel=4 mitigations=off ${APPEND:-} ntfsvm.work=$work ntfsvm.script=$script" \
 	-virtfs local,path=/,mount_tag=root,security_model=none,readonly=on,multidevs=remap \
-	-virtfs local,path="$work",mount_tag=work,security_model=none,multidevs=remap \
+	-virtfs local,path="$work",mount_tag=work,security_model=none,multidevs=remap "${extra[@]}" \
 	| tee "$work/console.log" | grep -E '^\{|init:|BUG|Oops|ntfs' || true
