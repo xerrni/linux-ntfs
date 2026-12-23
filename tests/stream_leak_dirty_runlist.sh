@@ -10,7 +10,8 @@
 # For each of $CLUSTERS: write 4 MiB to f:s and sync, write 1 MiB to f and
 # start its writeback with sync_file_range(), delete f. The free space must be
 # what it was before, and ntfsck -n must find nothing. "stream" starts the
-# writeback of f:s instead and deletes f before f:s is written.
+# writeback of f:s instead and deletes f before f:s is written. "truncate"
+# truncates f to 0 after the writeback and syncs before it deletes f.
 # shellcheck disable=SC1091 # guest_lib.sh is in $HARNESS, set at run time
 . "$HARNESS/guest_lib.sh"
 mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
@@ -52,6 +53,11 @@ def once(stream):
         os.fsync(fd)
     else:
         start_writeback(fd, 1 << 20)
+    if how == "truncate":
+        # the data is resident then, and nothing cleared the dirty flag
+        os.ftruncate(fd, 0)
+        os.fsync(fd)
+        os.sync()
     os.close(fd)
     os.unlink(f)
 
@@ -63,7 +69,7 @@ print(f"{lost} bytes of free space lost")
 sys.exit(lost != 0)
 PY
 for cs in $CLUSTERS; do
-for how in control writeback stream; do
+for how in control writeback truncate stream; do
 	tag="stream leak, $how c$cs"
 	mark "$tag"
 	rm -f $IMG; truncate -s 256M $IMG
