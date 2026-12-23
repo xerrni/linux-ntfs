@@ -6,7 +6,8 @@
 # the page cache before the copy resumes. The byte must survive. Fails on
 # ntfs-next: the write zeroes the rest of its last block instead of reading
 # it back. For each of $CLUSTERS, with the file initialized up to its end
-# and without: stale_write_mapping (C, built by make -C tests), then
+# and without, and with clusters of up to 4 KiB also after an allocation that
+# left the mapping good ("again"): stale_write_mapping (C, built by make -C tests), then
 # ntfsck -n.
 . "$HARNESS/guest_lib.sh"
 mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
@@ -26,6 +27,9 @@ for cs in $CLUSTERS; do
 		[ $init = full ] && xfs_io -c "pwrite -q $((16 * unit - 512)) 512" "$f"
 		xfs_io -c fsync "$f"
 		if "$BIN" "$f" $((4 * unit)); then echo "PASS: $tag"; else fail "$tag"; fi
+		# one cluster is written back alone only when it is not above a page
+		[ "$cs" -le 4096 ] || continue
+		if "$BIN" "$f" $((8 * unit)) again; then echo "PASS: $tag again"; else fail "$tag again"; fi
 	done
 	umount "$M"
 	run_ntfsck $IMG "stalewm-c$cs"

@@ -11,8 +11,14 @@
  * notices that it is stale, __iomap_write_begin() zeroes the rest of the
  * block instead of reading it back, and the stored byte is lost.
  *
- * Usage: stale_write_mapping FILE OFFSET
- * FILE must be a hole for two pages from OFFSET (page aligned) and extend
+ * With "again", the write has one page more. While its copy waits before the
+ * second page, only the first one is written back, which allocates its cluster
+ * and leaves the rest of the mapping good, so the writer goes on. The store and
+ * the writeback above then happen while it waits before the last page: a check
+ * of the mapping that passed once must not count after the next allocation.
+ *
+ * Usage: stale_write_mapping FILE OFFSET [again]
+ * FILE must be a hole for three pages from OFFSET (page aligned) and extend
  * past them. Exit status 0 when the file reads back right, 1 on lost or
  * wrong data, 2 on a setup error. Needs root (userfaultfd for kernel-mode
  * faults, drop_caches).
@@ -32,8 +38,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define TAIL	100	/* bytes the write puts into the second page */
-#define MARK	200	/* offset of the stored byte in the second page */
+#define TAIL	100	/* bytes the write puts into the last page */
+#define MARK	200	/* offset of the stored byte in the last page */
 
 struct child_args {
 	int fd;
@@ -69,17 +75,18 @@ static int resident(int fd, off_t off, long pg)
 	return vec & 1;
 }
 
-/* the two pages from POS: the write's data, then zeroes and the stored byte */
-static size_t check(int fd, off_t pos, long pg, const char *when)
+/* the pages from POS: the write's data, then zeroes and the stored byte */
+static size_t check(int fd, off_t pos, long pg, int last, const char *when)
 {
-	unsigned char *d = malloc(2 * pg);
+	size_t len = (last + 1) * pg, tail = last * pg;
+	unsigned char *d = malloc(len);
 	size_t i, bad = 0;
 
-	if (!d || pread(fd, d, 2 * pg, pos) != 2 * pg)
+	if (!d || pread(fd, d, len, pos) != (ssize_t)len)
 		die("pread");
-	for (i = 0; i < (size_t)(2 * pg); i++) {
-		unsigned char exp = i < (size_t)pg + TAIL ? 0x5c :
-				    i == (size_t)pg + MARK ? 0x77 : 0;
+	for (i = 0; i < len; i++) {
+		unsigned char exp = i < tail + TAIL ? 0x5c :
+				    i == tail + MARK ? 0x77 : 0;
 
 		if (d[i] != exp && !bad++)
 			printf("%s: byte %zu is 0x%02x, expected 0x%02x\n",
@@ -91,29 +98,54 @@ static size_t check(int fd, off_t pos, long pg, const char *when)
 	return bad;
 }
 
+static void wait_fault(int uffd)
+{
+	struct pollfd pfd = { .fd = uffd, .events = POLLIN };
+	struct uffd_msg msg;
+
+	if (poll(&pfd, 1, 10000) != 1 || read(uffd, &msg, sizeof(msg)) != sizeof(msg))
+		die("waiting for the fault");
+}
+
+static void let_go(int uffd, void *to, void *from, long pg)
+{
+	struct uffdio_copy copy = {
+		.dst = (unsigned long)to, .src = (unsigned long)from, .len = pg,
+	};
+
+	if (ioctl(uffd, UFFDIO_COPY, &copy))
+		die("UFFDIO_COPY");
+}
+
+static void write_back(int fd, off_t off, off_t len)
+{
+	if (sync_file_range(fd, off, len, SYNC_FILE_RANGE_WAIT_BEFORE |
+			    SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER))
+		die("sync_file_range");
+}
+
 int main(int argc, char **argv)
 {
 	long pg = sysconf(_SC_PAGESIZE);
 	struct uffdio_api api = { .api = UFFD_API };
 	struct uffdio_register reg;
-	struct uffdio_copy copy;
-	struct uffd_msg msg;
-	struct pollfd pfd;
 	unsigned char *buf, *fill, *file;
 	size_t bad;
 	off_t pos;
-	int fd, uffd, status, dc, tries;
+	int fd, uffd, status, dc, tries, last = 1;
 	pid_t pid;
 
-	if (argc != 3)
+	if (argc == 4 && !strcmp(argv[3], "again"))
+		last = 2;
+	else if (argc != 3)
 		return 2;
 	pos = atoll(argv[2]);
 	fd = open(argv[1], O_RDWR);
 	if (fd < 0)
 		die("open");
 
-	/* source: one page of data, then a page that faults through userfaultfd */
-	buf = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE,
+	/* source: one page of data, then pages that fault through userfaultfd */
+	buf = mmap(NULL, (last + 1) * pg, PROT_READ | PROT_WRITE,
 		   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	fill = mmap(NULL, pg, PROT_READ | PROT_WRITE,
 		    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -127,12 +159,12 @@ int main(int argc, char **argv)
 	if (ioctl(uffd, UFFDIO_API, &api))
 		die("UFFDIO_API");
 	reg.range.start = (unsigned long)(buf + pg);
-	reg.range.len = pg;
+	reg.range.len = last * pg;
 	reg.mode = UFFDIO_REGISTER_MODE_MISSING;
 	if (ioctl(uffd, UFFDIO_REGISTER, &reg))
 		die("UFFDIO_REGISTER");
 
-	struct child_args args = { fd, buf, pg + TAIL, pos };
+	struct child_args args = { fd, buf, last * pg + TAIL, pos };
 	size_t stack_size = 1 << 20;
 	char *stack = mmap(NULL, stack_size, PROT_READ | PROT_WRITE,
 			   MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
@@ -142,49 +174,44 @@ int main(int argc, char **argv)
 	pid = clone(writer, stack + stack_size, CLONE_VM | SIGCHLD, &args);
 	if (pid < 0)
 		die("clone");
-	pfd.fd = uffd;
-	pfd.events = POLLIN;
-	if (poll(&pfd, 1, 10000) != 1 || read(uffd, &msg, sizeof(msg)) != sizeof(msg))
-		die("waiting for the fault");
+	wait_fault(uffd);
+	if (last == 2) {
+		write_back(fd, pos, pg);
+		let_go(uffd, buf + pg, fill, pg);
+		wait_fault(uffd);
+	}
 
-	/* The writer holds the inode lock and waits before the second page. */
-	file = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE, MAP_SHARED, fd, pos);
+	/* The writer holds the inode lock and waits before the last page. */
+	file = mmap(NULL, (last + 1) * pg, PROT_READ | PROT_WRITE, MAP_SHARED, fd, pos);
 	if (file == MAP_FAILED)
 		die("mmap file");
-	file[pg + MARK] = 0x77;
-	if (munmap(file, 2 * pg))
+	file[last * pg + MARK] = 0x77;
+	if (munmap(file, (last + 1) * pg))
 		die("munmap");
-	if (sync_file_range(fd, 0, 0, SYNC_FILE_RANGE_WAIT_BEFORE |
-			    SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER))
-		die("sync_file_range");
-	for (tries = 0; tries < 10 && resident(fd, pos + pg, pg); tries++) {
-		posix_fadvise(fd, pos + pg, pg, POSIX_FADV_DONTNEED);
+	write_back(fd, 0, 0);
+	for (tries = 0; tries < 10 && resident(fd, pos + last * pg, pg); tries++) {
+		posix_fadvise(fd, pos + last * pg, pg, POSIX_FADV_DONTNEED);
 		usleep(100000);
 	}
-	if (resident(fd, pos + pg, pg)) {
-		fprintf(stderr, "the second page stays in the page cache\n");
+	if (resident(fd, pos + last * pg, pg)) {
+		fprintf(stderr, "the last page stays in the page cache\n");
 		return 2;
 	}
 
-	copy.dst = (unsigned long)(buf + pg);
-	copy.src = (unsigned long)fill;
-	copy.len = pg;
-	copy.mode = 0;
-	if (ioctl(uffd, UFFDIO_COPY, &copy))
-		die("UFFDIO_COPY");
+	let_go(uffd, buf + last * pg, fill, pg);
 	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) ||
 	    WEXITSTATUS(status)) {
 		fprintf(stderr, "the write failed or was short\n");
 		return 2;
 	}
 
-	bad = check(fd, pos, pg, "page cache");
+	bad = check(fd, pos, pg, last, "page cache");
 	if (fsync(fd))
 		die("fsync");
 	dc = open("/proc/sys/vm/drop_caches", O_WRONLY);
 	if (dc < 0 || write(dc, "3\n", 2) != 2)
 		die("drop_caches");
 	close(dc);
-	bad += check(fd, pos, pg, "disk");
+	bad += check(fd, pos, pg, last, "disk");
 	return bad ? 1 : 0;
 }
