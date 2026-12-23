@@ -72,6 +72,21 @@ def fiemap(fd, start=0, length=(1 << 64) - 1, flags=FIEMAP_FLAG_SYNC, max_extent
         flags &= ~FIEMAP_FLAG_SYNC
 
 
+class TornMap(RuntimeError):
+    """FIEMAP reports a cluster at two places. It does not lock the file, so a
+    move between two extents of its answer can do that: read it again."""
+
+
+def settled_file_runs(fd, cluster, sync=True, tries=20):
+    """file_runs() of a file that others move. Fails if the map stays torn."""
+    for _ in range(tries - 1):
+        try:
+            return file_runs(fd, cluster, sync)
+        except TornMap:
+            pass
+    return file_runs(fd, cluster, sync)
+
+
 def file_runs(fd, cluster, sync=True):
     """
     FIEMAP as merged runs of clusters: sorted list of (vcn, lcn, n). Unmappable
@@ -96,7 +111,7 @@ def file_runs(fd, cluster, sync=True):
                 runs[-1] = (pv, pl, max(pn, v + n - pv))
                 continue
             if v < pv + pn:
-                raise RuntimeError(f"FIEMAP maps VCN {v} twice: {runs[-1]} and {(v, l, n)}")
+                raise TornMap(f"FIEMAP maps VCN {v} twice: {runs[-1]} and {(v, l, n)}")
         runs.append((v, l, n))
     return runs
 

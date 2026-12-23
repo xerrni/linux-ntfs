@@ -1212,9 +1212,9 @@ class MoveTests(Base):
                 try:
                     mode = CFG.get("mover_mode", "move")
                     if mode == "nosync":        # FIEMAP without writeback
-                        runs = merge(I.file_runs(fd, self.cluster, sync=False))
+                        runs = merge(I.settled_file_runs(fd, self.cluster, sync=False))
                     else:
-                        runs = merge(I.file_runs(fd, self.cluster))
+                        runs = merge(I.settled_file_runs(fd, self.cluster))
                     if not runs or mode == "fiemap":   # writeback only, no move
                         continue
                     v, _l, k = rnd.choice(runs)
