@@ -15,6 +15,7 @@ additionally needs "ntfsdefrag": path of the binary.
 import errno
 import os
 import random
+import shutil
 import signal
 import subprocess
 import sys
@@ -201,6 +202,67 @@ class OnlineTests(T.Base):
         self.assertEqual(self.vol.verify_contents("after SIGINT"), [])
         defrag(MNT)
         self.assertTrue(all(v == 1 for v in frag_count(self.vol, names).values()))
+
+    def test_interrupt_while_reading_the_files(self):
+        """Not all files are known then: no report, no plan, exit status 2."""
+        names = make_fragmented(self.vol, nbig=2)
+        os.mkdir(self.vol.path("many"))
+        for i in range(min(3000, self.vol.size // 5 // max(self.cluster, 8192))):
+            with open(self.vol.path(f"many/{i}"), "wb") as f:
+                f.write(b"x" * 5000)
+        os.sync()
+        before = frag_count(self.vol, names)
+        for args in ((), ("-a",)):
+            p = subprocess.Popen(["stdbuf", "-oL", DEFRAG, *args, MNT], text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            line = p.stdout.readline()      # comes before the files are read
+            p.send_signal(signal.SIGINT)
+            out, err = p.stdout.read(), p.stderr.read()
+            p.wait(timeout=600)
+            log(f"{args}: {p.returncode}\n{line}{out}{err}")
+            self.assertIn("(mounted)", line)
+            self.assertEqual(p.returncode, 2, out + err)
+            self.assertIn("nothing was changed", err)
+            self.assertNotIn("fragmented:", out)
+        self.assertEqual(frag_count(self.vol, names), before)
+
+    def test_directory_replaced_by_a_symlink(self):
+        """A symlink that takes the place of a directory after the scan is not
+        followed, even if it leads to the same files."""
+        if not shutil.which("strace"):
+            self.skipTest("no strace")
+        names = make_fragmented(self.vol)
+        os.mkdir(self.vol.path("d"))
+        for n in names:
+            os.rename(self.vol.path(n), self.vol.path(f"d/{n}"))
+            self.vol.expected[f"d/{n}"] = self.vol.expected.pop(n)
+        names = [f"d/{n}" for n in names]
+        os.sync()
+        before = frag_count(self.vol, names)
+        # the second syncfs() comes after the scan, right before the first move
+        trace = os.path.join(T.WORK, "swap.strace")
+        open(trace, "w").close()
+        p = subprocess.Popen(["strace", "-f", "-o", trace, "-e", "trace=syncfs",
+                              "-e", "inject=syncfs:delay_enter=5s:when=2", DEFRAG, "-v", MNT],
+                             text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        for _ in range(1200):
+            with open(trace) as f:
+                seen = f.read()
+            if seen.count("syncfs(") == 2 or p.poll() is not None:
+                break
+            time.sleep(0.05)
+        self.assertEqual(seen.count("syncfs("), 2, "it never got to a move")
+        self.assertNotIn("DELAYED", seen)
+        os.rename(self.vol.path("d"), self.vol.path("real"))
+        os.symlink("real", self.vol.path("d"))
+        out, err = p.communicate(timeout=600)
+        after = frag_count(self.vol, names)
+        log(f"{p.returncode}: {before} -> {after}\n{out[-3000:]}{err[-1000:]}")
+        self.assertEqual(p.returncode, 0, err)
+        self.assertGreater(sum(1 for n in names if after[n] == before[n]), 1, after)
+        os.unlink(self.vol.path("d"))
+        os.rename(self.vol.path("real"), self.vol.path("d"))
+        self.assertEqual(self.vol.verify_contents("after the swap"), [])
 
     def test_bind_mount_of_a_directory_refused(self):
         """A bind mount of a directory of the volume is not the volume."""
