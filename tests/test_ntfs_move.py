@@ -1028,6 +1028,30 @@ class MoveTests(Base):
         with open(spelling, "rb") as f:
             self.assertEqual(f.read(), data)
 
+    def test_named_stream_not_synced(self):
+        """A named stream moves right after a write, without fsync() or FIEMAP."""
+        fragment_volume(self.vol, big=("big1",))
+        self.doCleanups()
+        self.vol.umount()
+        self.vol.mount_opts = ["-o", "streams_interface=windows"]
+        self.vol.mount()
+        base = self.vol.path("big1")
+        data = random.Random(10).randbytes(40 * self.cluster)
+        spelling = base + ":late"
+        fd = os.open(spelling, os.O_RDWR | os.O_CREAT, 0o644)
+        self.addCleanup(os.close, fd)
+        os.pwrite(fd, data[:20 * self.cluster], 0)
+        os.fsync(fd)
+        lcn, n = self.largest_free(80)
+        lcn += n - 40		# where writeback does not allocate
+        # new clusters behind the ones on the disk, still delayed allocation
+        os.pwrite(fd, data[20 * self.cluster:], 20 * self.cluster)
+        self.assertEqual(I.move_clusters(fd, 0, lcn, 40), 40)
+        self.assertEqual(merge(I.file_runs(fd, self.cluster)), [(0, lcn, 40)])
+        I.drop_caches()
+        with open(spelling, "rb") as f:
+            self.assertEqual(f.read(), data)
+
     def test_swap_stream(self):
         """A named stream that is a swap file stays one when it is opened again."""
         self.doCleanups()
