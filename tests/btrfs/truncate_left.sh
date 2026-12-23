@@ -155,10 +155,10 @@ for feat in "no-holes", "^no-holes":
                         os.fsync(other)
                         os.close(other)
                     elif how == "encoded":
-                        z = zlib.compress(data[:4096])
+                        z = zlib.compress(data[:1000])
                         buf = ctypes.create_string_buffer(z, len(z))
                         iov = ctypes.create_string_buffer(struct.pack("QQ", ctypes.addressof(buf), len(z)))
-                        arg = struct.pack("QQqQQQQII64x", ctypes.addressof(iov), 1, 0, 0, 1000, 4096, 0, 1, 0)
+                        arg = struct.pack("QQqQQQQII64x", ctypes.addressof(iov), 1, 0, 0, 1000, 1000, 0, 1, 0)
                         try:
                             fcntl.ioctl(fd, 0x40809440, arg)
                         except OSError as e:

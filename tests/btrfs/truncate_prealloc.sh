@@ -3,7 +3,8 @@
 # past EOF, over and over, while snapshots are taken. A truncate that has more
 # than 32 MiB to drop can end its transaction before it is done, and the
 # snapshot shows what is on disk then, as a crash would. The file must have its
-# old size or the new one there, not the start of a preallocated extent.
+# old size or the new one there, not the start of a preallocated extent. Also
+# checks that a file cut to 1000 bytes before its writeback is stored inline.
 #
 #   truncate_prealloc.sh SCRATCH_DIR
 #
@@ -29,6 +30,15 @@ def sh(cmd):
         sys.exit(f"BAD P {cmd}: {r.stderr.strip()}")
 
 
+sh(f"rm -f {img}; truncate -s 1G {img}; mkfs.btrfs -q -f {img}; mount -o loop {img} {m}")
+fd = os.open(f"{m}/f", os.O_RDWR | os.O_CREAT, 0o644)
+os.pwrite(fd, b"A" * OLD, 0)
+os.ftruncate(fd, 1000)
+os.fsync(fd)
+os.close(fd)
+inline = "inline" in subprocess.run(["filefrag", "-v", f"{m}/f"], capture_output=True, text=True).stdout
+print(f"{'RESULT' if inline else 'BAD'} P 64 KiB written and cut to 1000 bytes: {'' if inline else 'not '}inline")
+sh(f"umount {m}")
 for new in OLD, 20000:
     sh(f"rm -f {img}; truncate -s 32G {img}; mkfs.btrfs -q -f {img}; mount -o loop {img} {m}; btrfs subvolume create {m}/s")
     stop, rounds, errors = False, 0, 0
