@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Writes that move a small file out of its MFT record, against readers.
+"""Writes that move a small file out of its MFT record, against readers or fsync().
 
-    resident_grow_reader.py FILE SECONDS buffered|direct
+    resident_grow_reader.py FILE SECONDS buffered|direct read|sync
 
 Run by resident_grow_reader.sh, which says what it is about.
-Example: resident_grow_reader.py /mnt/m/f 5 buffered
+Example: resident_grow_reader.py /mnt/m/f 5 buffered sync
 """
 import collections
 import errno
@@ -14,7 +14,7 @@ import os
 import sys
 import time
 
-path, secs, how = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+path, secs, how, other = sys.argv[1], float(sys.argv[2]), sys.argv[3], sys.argv[4]
 flags = os.O_RDWR | (os.O_DIRECT if how == "direct" else 0)
 fd = os.open(path, os.O_CREAT | flags, 0o644)
 buf = mmap.mmap(-1, 4096)
@@ -26,6 +26,9 @@ for _ in range(3):
     if not pid:
         rfd = os.open(path, os.O_RDONLY)
         while not stop[0]:
+            if other == "sync":
+                os.fdatasync(rfd)
+                continue
             os.posix_fadvise(rfd, 0, 4096, os.POSIX_FADV_DONTNEED)
             os.pread(rfd, 4096, 0)
         os._exit(0)
@@ -47,5 +50,5 @@ while time.monotonic() < end:
 stop[0] = 1
 for pid in pids:
     os.waitpid(pid, 0)
-print(f"{how}: {tries} writes, failed: {dict(errors) or 'none'}")
+print(f"{how}, {other}: {tries} writes, failed: {dict(errors) or 'none'}")
 sys.exit(1 if errors or not tries else 0)
