@@ -8,8 +8,8 @@
 # when the folio was gone a moment later, to the caller of the system call.
 # For each of $CLUSTERS and each way to grow a file, for $SECS (default 3)
 # seconds: truncate it to 0, write 512 bytes and make it 2048 bytes long, while
-# three processes call posix_fadvise(POSIX_FADV_DONTNEED) and read it. Nothing
-# may fail. Writeback of the file does not hold the folio: neither fdatasync()
+# two processes call posix_fadvise(POSIX_FADV_DONTNEED) and read it, and two
+# others fault its page in through a mapping. Nothing may fail. Writeback of the file does not hold the folio: neither fdatasync()
 # nor sync_file_range() made a write fail.
 #
 # Example:
@@ -21,7 +21,7 @@ for cs in $CLUSTERS; do
 	rm -f $IMG; truncate -s 64M $IMG
 	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "resident grow c$cs mkntfs"; continue; }
 	mount -i -t ntfs -o loop,streams_interface=windows $IMG "$M" || { fail "resident grow c$cs mount"; continue; }
-	for op in write direct truncate falloc stream; do
+	for op in write direct truncate falloc stream strunc; do
 		tag="resident grow $op c$cs"
 		mark "$tag"
 		if timeout 60 python3 "$HARNESS/resident_grow_reader.py" "$M" "${SECS:-3}" $op; then
