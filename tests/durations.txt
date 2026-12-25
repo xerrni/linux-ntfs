@@ -18,6 +18,8 @@ fsx_parallel 71
 ntfs_compressed_frag_write 55
 mkwrite_past_init 40
 delalloc_alloc_failure 34
+delalloc_error_write_race 45
+delalloc_error_append 20
 mmap_store_after_extend 30
 truncate_shrink_failure 20
 delalloc_partial_fail 16

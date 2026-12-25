@@ -13,8 +13,11 @@
 #     to 1, 2, 3, ... until an injected allocation failure makes
 #     ntfs_cluster_alloc() fail ("Failed to allocate clusters ... -12")
 #   - check that statfs() free space did not rise by A's reservation
-#   - go on with every fault site the fsync reaches: a failed fsync must not
-#     change the free space (B keeps its reservation) or B's st_blocks
+#   - go on with every fault site the fsync reaches: a failed fsync either
+#     leaves the free space and B's st_blocks alone, or gives both back for the
+#     cluster that B lost.  With clusters up to a page, the failed allocation
+#     has to give it back: iomap leaves the folio clean, so writeback never
+#     allocates the cluster and the space would be gone until B is evicted
 #   - write a file that takes all the free space statfs() reports, sync, and
 #     check that A and that file read back after a remount.
 # Needs CONFIG_FAULT_INJECTION, FAILSLAB, FAIL_PAGE_ALLOC and
@@ -60,9 +63,9 @@ for cs in $CLUSTERS; do
 	echo "A reserved $resv clusters (free $free0 -> $free1)"
 	# kernel messages are rate limited (10 per 5 s); the dmesg count needs them
 	[ -n "$PROBE" ] || sleep 6
-	python3 - "$M" $unit > "$W"/scan.txt <<'PY'
+	python3 - "$M" $unit "$cs" > "$W"/scan.txt <<'PY'
 import os, subprocess, sys
-mnt, unit = sys.argv[1], int(sys.argv[2])
+mnt, unit, cs = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 MSG = "Failed to allocate clusters, aborting (error -12)"
 PROBE = os.environ.get("PROBE")
 def kmsg_count():
@@ -105,16 +108,19 @@ for scan in range(3):
         if not hit and kmsg_count() > seen:
             hit = n
             print("HIT", n, r, before, after)
-        if r and after != before:
-            print("DELTA", n, r, after - before)
-        if r and b2 != b1:
-            print("BLOCKS", n, r, b1, b2)
+        back = after - before	# clusters
+        if r and back not in (0, unit // cs):
+            print("DELTA", n, r, back)
+        if r and (b1 - b2) * 512 != back * cs:
+            print("BLOCKS", n, r, b1, b2, back)
+        if n == hit and r and cs <= 4096 and back != unit // cs:
+            print("KEPT", n, r, back)
     if hit:
         break
 print("END", n - 1)
 PY
 	dmesg > "$W"/dmesg-c"$cs".txt
-	grep -v "^DELTA\|^BLOCKS" "$W"/scan.txt
+	grep -v "^DELTA\|^BLOCKS\|^KEPT" "$W"/scan.txt
 	read -ra hit <<< "$(grep -m 1 ^HIT "$W"/scan.txt)"
 	set -- "${hit[@]}"
 	if [ $# = 0 ]; then
@@ -128,18 +134,24 @@ PY
 	else
 		echo "PASS: $tag reservation kept"
 	fi
-	# every failed fsync of B must leave B's reservation and st_blocks alone
+	if grep -q ^KEPT "$W"/scan.txt; then
+		fail "$tag: the cluster of the failed allocation stays reserved"
+		grep ^KEPT "$W"/scan.txt | head -5
+	else
+		echo "PASS: $tag lost cluster given back"
+	fi
+	# a failed fsync of B must not change the counts by anything else
 	if grep -q ^DELTA "$W"/scan.txt; then
-		fail "$tag: a failed fsync changed the free space"
+		fail "$tag: a failed fsync changed the free space by a wrong amount"
 		grep ^DELTA "$W"/scan.txt | head -5
 	else
-		echo "PASS: $tag free space unchanged by every failed fsync"
+		echo "PASS: $tag free space right after every failed fsync"
 	fi
 	if grep -q ^BLOCKS "$W"/scan.txt; then
-		fail "$tag: a failed fsync changed st_blocks"
+		fail "$tag: st_blocks does not match the free space after a failed fsync"
 		grep ^BLOCKS "$W"/scan.txt | head -5
 	else
-		echo "PASS: $tag st_blocks unchanged by every failed fsync"
+		echo "PASS: $tag st_blocks right after every failed fsync"
 	fi
 	after=$(stat -f -c %f "$M")
 	# take everything statfs() calls free, keeping 16 clusters for metadata
