@@ -17,6 +17,10 @@
 #
 # Example:
 #   CLUSTERS="512 4096 65536" tests/run_guest_script.sh BUILD WORK tests/delalloc_error_write_race.sh
+#
+# A lost record can also come from fs/iomap: iomap_writeback_folio() recorded a
+# failed writeback only after it had ended it, and an fsync() in between
+# succeeded.  That is rare without a delay there (seen once in about 70 volumes).
 . "$HARNESS/guest_lib.sh"
 mountpoint -q /mnt || mount -t tmpfs -o size=1g tmpfs /mnt
 mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
