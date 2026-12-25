@@ -8,8 +8,8 @@
 # somebody has that, ntfs_resident_attr_resize() returned -EBUSY to the caller
 # of write(). For each of $CLUSTERS, buffered and direct, for $SECS (default 3)
 # seconds: truncate a file to 0, write 512 bytes and then 1536 more, while three
-# processes drop it from the page cache and read it, or call fdatasync(). Every
-# write has to succeed.
+# processes drop it from the page cache and read it, or start writeback of
+# it with sync_file_range(). Every write has to succeed.
 #
 # Example:
 #   CLUSTERS=4096 tests/run_guest_script.sh BUILD WORK tests/resident_grow_reader.sh
@@ -20,7 +20,7 @@ for cs in $CLUSTERS; do
 	rm -f $IMG; truncate -s 64M $IMG
 	mkntfs -F -Q -q -c "$cs" $IMG >/dev/null 2>&1 || { fail "resident grow c$cs mkntfs"; continue; }
 	mount -i -t ntfs -o loop $IMG "$M" || { fail "resident grow c$cs mount"; continue; }
-	for how in "buffered read" "buffered sync" "direct read" "direct sync"; do
+	for how in "buffered read" "buffered flush" "direct read" "direct flush"; do
 		tag="resident grow $how c$cs"
 		mark "$tag"
 		# shellcheck disable=SC2086 # two arguments
