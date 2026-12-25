@@ -98,7 +98,7 @@ def write(mnt, out, secs):
 
 
 def check(mnt, out):
-    lost = total = 0
+    lost = torn = total = 0
     for who in range(WRITERS):
         with open(f"{out}.{who}", encoding="ascii") as log:
             acked = json.load(log)
@@ -107,13 +107,23 @@ def check(mnt, out):
             with open(f"{mnt}/f{number}", "rb") as f:
                 f.seek(block * BLOCK)
                 data = f.read(BLOCK)
-            magic, seen_who, seen = struct.unpack("<4sIQ", data[:16])
+            # A later write whose fsync() failed may have reached the disk in part
+            # (the copy can change a page under writeback), so the pieces of a
+            # block can differ, but none may be older than what was acknowledged.
+            pieces = [struct.unpack("<4sIQ", data[at:at + 16]) for at in range(0, BLOCK, 16)]
             total += 1
-            if (magic, seen_who) != (b"RECD", who) or seen < count or data != data[:16] * 32:
+            counts = sorted({seen for _, _, seen in pieces})
+            if any(piece[:2] != (b"RECD", who) or piece[2] < count for piece in pieces):
                 lost += 1
                 if lost <= 5:
                     print(f"file {number} block {block}: writer {who} count {count}, "
-                          f"found {data[:16].hex()}")
+                          f"found counts {counts[:4]}, starts with {data[:16].hex()}")
+            elif len(counts) > 1:
+                torn += 1
+                if torn <= 5:
+                    print(f"file {number} block {block}: writer {who} count {count}, "
+                          f"torn by a later write, counts {counts[:4]}")
+    print(f"{torn} blocks torn by a later write that was not acknowledged")
     print(f"{lost} of {total} acknowledged records lost")
     return lost or not total
 
