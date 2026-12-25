@@ -45,9 +45,13 @@ def writer(mnt, who, stop, out):
             except OSError:
                 pass
         new = {}
-        base = rnd.randrange(BLOCKS // 64) * 64
-        for _ in range(rnd.choice((1, 2, 8))):
-            block = base + rnd.randrange(64 // WRITERS) * WRITERS + who
+        base = int(time.time() * 50) * 7919 % (BLOCKS // 64) * 64
+        burst = rnd.choice((1, 2, 8, 200))
+        for _ in range(burst):
+            # a long burst stays in one page, so that it meets the writeback of
+            # that page while its fsync() is far away
+            span = 6 if burst == 200 else 63
+            block = base + rnd.randrange(span // WRITERS) * WRITERS + who
             count += 1
             try:
                 os.pwrite(fd, record(who, count), block * BLOCK)

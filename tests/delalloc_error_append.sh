@@ -12,7 +12,8 @@
 #   middle  write a page, fsync() fails, write 512 bytes into the middle
 #   head    write a page, fsync() fails, write the first 512 bytes
 # The file must read back with both writes right away, and also after an
-# fsync() without an error and a remount.
+# fsync() without an error and a remount.  There, clusters that the second write
+# did not touch may be zeroes: fsync() has reported their data as lost.
 # Needs CONFIG_FAULT_INJECTION, FAILSLAB, FAIL_PAGE_ALLOC and
 # FAULT_INJECTION_DEBUG_FS (the "debug" flavour of build_kernel.sh).
 #
@@ -30,6 +31,7 @@ IMG=/mnt/errappend.img
 cat > "$W/errappend.py" <<'PY'
 import json, os, sys
 what, m, log = sys.argv[1:4]
+cs = os.statvfs(m).f_frsize
 A, B = b"\x41", b"\x42"
 CASES = {	# first write, offset and data of the second
     "append": (A * 100, 100, B * 100),
@@ -87,10 +89,18 @@ else:
     for name in json.load(open(log)):
         case = name.split(".")[0]
         with open(os.path.join(m, name), "rb") as f:
-            if f.read(len(want(case))) != want(case):
-                bad += 1
-                if bad < 6:
-                    print("BAD %s: wrong data after the remount" % name)
+            data = f.read(len(want(case)))
+        _, off, second = CASES[case]
+        for at in range(0, len(want(case)), cs):
+            here = data[at:at + cs]
+            if here == want(case)[at:at + cs]:
+                continue
+            untouched = at + cs <= off or at >= off + len(second)
+            if untouched and here == bytes(len(here)):
+                continue
+            bad += 1
+            if bad < 6:
+                print("BAD %s: wrong data at %d after the remount" % (name, at))
 sys.exit(bool(bad))
 PY
 for cs in $CLUSTERS; do
