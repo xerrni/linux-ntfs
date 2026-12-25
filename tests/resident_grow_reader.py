@@ -1,26 +1,31 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Writes that move a small file out of its MFT record, against readers or writeback.
+"""Move a small file out of its MFT record while others drop its page cache.
 
-    resident_grow_reader.py FILE SECONDS buffered|direct read|flush
+    resident_grow_reader.py DIR SECONDS write|direct|truncate|falloc|stream
 
-Run by resident_grow_reader.sh, which says what it is about.
-Example: resident_grow_reader.py /mnt/m/f 5 buffered flush
+"stream" writes the named stream f:s with NTFS_IOC_STREAM_WRITE and needs the
+mount option streams_interface=windows. Run by resident_grow_reader.sh, which
+says what it is about.
+Example: resident_grow_reader.py /mnt/m 3 write
 """
 import collections
-import ctypes
 import errno
+import fcntl
 import mmap
 import os
+import struct
 import sys
 import time
 
-libc = ctypes.CDLL(None)
-path, secs, how, other = sys.argv[1], float(sys.argv[2]), sys.argv[3], sys.argv[4]
-flags = os.O_RDWR | (os.O_DIRECT if how == "direct" else 0)
-fd = os.open(path, os.O_CREAT | flags, 0o644)
+base, secs, op = f"{sys.argv[1]}/f-{sys.argv[3]}", float(sys.argv[2]), sys.argv[3]
+os.close(os.open(base, os.O_CREAT | os.O_RDWR, 0o644))
+path = base + ":s" if op == "stream" else base
+fd = os.open(path, os.O_CREAT | os.O_RDWR | (os.O_DIRECT if op == "direct" else 0), 0o644)
+bfd = os.open(base, os.O_RDWR)
 buf = mmap.mmap(-1, 4096)
 buf.write(b"\x11" * 4096)
+HEAD, END = 512, 2048
 stop = mmap.mmap(-1, 4096)
 pids = []
 for _ in range(3):
@@ -28,29 +33,50 @@ for _ in range(3):
     if not pid:
         rfd = os.open(path, os.O_RDONLY)
         while not stop[0]:
-            if other == "flush":        # as the flusher does, without the inode lock
-                libc.syscall(277, rfd, ctypes.c_long(0), ctypes.c_long(0), 2)
-                continue
             os.posix_fadvise(rfd, 0, 4096, os.POSIX_FADV_DONTNEED)
             os.pread(rfd, 4096, 0)
         os._exit(0)
     pids.append(pid)
+
+
+def grow():
+    if op == "truncate":
+        os.ftruncate(fd, END)
+    elif op == "falloc":
+        os.posix_fallocate(fd, 0, END)
+    elif op == "stream":
+        # struct ntfs_stream: offset, length, returned, name_len, flags, reserved
+        arg = bytearray(struct.pack("=QQQIIQ", HEAD, END - HEAD, 0, 1, 0, 0) +
+                        b"s" + b"\x11" * (END - HEAD))
+        fcntl.ioctl(bfd, 0xc028ef02, arg, True)
+        n = struct.unpack_from("=Q", arg, 16)[0]
+        if n != END - HEAD:
+            errors[f"short write of {n}"] += 1
+    else:
+        n = os.pwrite(fd, memoryview(buf)[:END - HEAD], HEAD)
+        if n != END - HEAD:
+            errors[f"short write of {n}"] += 1
+
 
 end = time.monotonic() + secs
 tries = 0
 errors = collections.Counter()
 while time.monotonic() < end:
     os.ftruncate(fd, 0)             # resident again
-    os.pwrite(fd, memoryview(buf)[:512], 0)
+    os.pwrite(fd, memoryview(buf)[:HEAD], 0)
     tries += 1
     try:
-        n = os.pwrite(fd, memoryview(buf)[:1536], 512)
-        if n != 1536:
-            errors[f"short write of {n}"] += 1
+        grow()
+        size = os.fstat(fd).st_size
+        if size != END:
+            errors[f"size {size}"] += 1
     except OSError as e:
         errors[errno.errorcode[e.errno]] += 1
 stop[0] = 1
 for pid in pids:
     os.waitpid(pid, 0)
-print(f"{how}, {other}: {tries} writes, failed: {dict(errors) or 'none'}")
+want = b"\x11" * HEAD + (b"\0" if op in ("truncate", "falloc") else b"\x11") * (END - HEAD)
+if not errors and open(path, "rb").read() != want:
+    errors["wrong data at the end"] += 1
+print(f"{op}: {tries} tries, failed: {sum(errors.values())} {dict(errors) or ''}")
 sys.exit(1 if errors or not tries else 0)
