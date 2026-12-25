@@ -25,7 +25,8 @@ fd = os.open(path, os.O_CREAT | os.O_RDWR | (os.O_DIRECT if op == "direct" else 
 bfd = os.open(base, os.O_RDWR)
 buf = mmap.mmap(-1, 4096)
 buf.write(b"\x11" * 4096)
-HEAD, END = 512, 2048
+# The stream shares the MFT record with its file: 512 bytes may not fit in it.
+HEAD, END = 512 if op == "direct" else 128, 2048
 stop = mmap.mmap(-1, 4096)
 os.pwrite(fd, buf, 0)
 rfd = os.open(path, os.O_RDONLY)

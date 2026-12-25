@@ -7,7 +7,7 @@
 # somebody had that, ntfs_resident_attr_resize() returned -EBUSY, or -ENOMEM
 # when the folio was gone a moment later, to the caller of the system call.
 # For each of $CLUSTERS and each way to grow a file, for $SECS (default 3)
-# seconds: truncate it to 0, write 512 bytes and make it 2048 bytes long, while
+# seconds: truncate it to 0, write a few bytes and make it 2048 bytes long, while
 # two processes call posix_fadvise(POSIX_FADV_DONTNEED) and read it, and two
 # others fault its page in through a mapping. Nothing may fail. Writeback of the file does not hold the folio: neither fdatasync()
 # nor sync_file_range() made a write fail.
