@@ -63,9 +63,8 @@ if [ -n "${SHARD:-}" ]; then
 fi
 mkdir -p "$work"
 make -s -C "$here" || exit 2	# the C helpers
-one() {	# one SCRIPT: run it, leave its result line in WORKDIR/NAME.result
-	local name=${1%.sh} p f done_ first t0=$SECONDS
-	name=${name##*/}
+one() {	# one SCRIPT NAME: run it, leave its result line in WORKDIR/NAME.result
+	local name=$2 p f done_ first t0=$SECONDS
 	"$here/run_guest_script.sh" "$build" "$work/$name" "$here/${1##*/}" > "$work/$name.log" 2>&1
 	local log=$work/$name/shell.log
 	p=$(grep -c '^PASS' "$log" 2>/dev/null); f=$(grep -c '^FAIL' "$log" 2>/dev/null)
@@ -82,7 +81,13 @@ one() {	# one SCRIPT: run it, leave its result line in WORKDIR/NAME.result
 	mv "$work/$name.result.tmp" "$work/$name.result"
 }
 names=()
-for s in "$@"; do n=${s%.sh}; names+=("${n##*/}"); rm -f "$work/${n##*/}.result"; done
+declare -A runs=()
+for s in "$@"; do	# a test listed again runs again, as NAME.2, NAME.3, ...
+	n=${s%.sh}; n=${n##*/}
+	runs[$n]=$((${runs[$n]:-0} + 1))
+	[ "${runs[$n]}" = 1 ] || n=$n.${runs[$n]}
+	names+=("$n"); rm -f "$work/$n.result"
+done
 next=0
 flush() {	# print the finished results that come next in order
 	while [ $next -lt ${#names[@]} ] && [ -f "$work/${names[$next]}.result" ]; do
@@ -90,9 +95,11 @@ flush() {	# print the finished results that come next in order
 		next=$((next + 1))
 	done
 }
+i=0
 for s in "$@"; do
 	while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-1}" ]; do wait -n; flush; done
-	one "$s" &
+	one "$s" "${names[$i]}" &
+	i=$((i + 1))
 done
 wait
 flush
