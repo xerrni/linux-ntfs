@@ -66,3 +66,4 @@ zero_gap_race 35
 ntfs_compressed_small_file 40
 old_version_hole 15
 insert_range_overflow 10
+resident_grow_reader 60
