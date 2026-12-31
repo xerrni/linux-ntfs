@@ -27,7 +27,11 @@
 #            taken then (also once after a truncate that works, where every
 #            kernel so far can bring back old data: reported as KNOWN),
 #   encoded  put 1000 bytes at the start with BTRFS_IOC_ENCODED_WRITE and go on
-#            like crash (this one truncates to 1000 bytes), or
+#            like crash (this one truncates to 1000 bytes),
+#   punch    punch a hole from 24 KiB to 64 KiB with the file still open and go on
+#            like crash: a size on disk past the hole needs a hole item there,
+#   freeze   freeze the filesystem and close the file, which must not wait for
+#            the thaw, then go on like extend, or
 #   send     make the subvolume read-only with the file still open and send it:
 #            that must fail or send what a remount shows,
 # and mount again: the bytes past the new size must be zeroes (but for what was
@@ -51,7 +55,7 @@ done
 echo 0 > /sys/kernel/debug/fail_page_alloc/min-order
 echo "=== L"
 python3 - "$W" <<'PY'
-import ctypes, fcntl, os, struct, subprocess, sys, zlib
+import ctypes, fcntl, os, struct, subprocess, sys, threading, zlib
 libc = ctypes.CDLL(None)
 W = sys.argv[1]
 img, m = f"{W}/l.img", f"{W}/mnt"
@@ -72,7 +76,7 @@ def clear(nth):
 
 res, hit = {}, {}
 for feat in "no-holes", "^no-holes":
-    for how in os.environ.get("HOW", "extend,fresh,write,append,evict,closed,path,otrunc,falloc,partial,crash,crash0,fsync,rename,encoded,send").split(","):
+    for how in os.environ.get("HOW", "extend,fresh,write,append,evict,closed,path,otrunc,falloc,partial,crash,crash0,fsync,rename,encoded,punch,freeze,send").split(","):
         NEW = {"falloc": 16384, "fsync": 16384, "encoded": 1000, "otrunc": 0, "crash0": 0}.get(how, 20000)
         for n in range(int(os.environ.get("FROM", 1)), 200):
             sh(f"umount {m}; rm -f {img}; truncate -s 1G {img}; mkfs.btrfs -q -f -O {feat} {img}; mount -o loop {img} {m}")
@@ -135,8 +139,8 @@ for feat in "no-holes", "^no-holes":
                 kind = f"errno {err}, size {size}" if err else "KNOWN truncate worked"
                 want = data[:size]
                 name = f"{m}/f"
-                if how in ("crash", "crash0", "fsync", "rename", "encoded"):
-                    durable = False
+                if how in ("crash", "crash0", "fsync", "rename", "encoded", "punch"):
+                    durable = punched = False
                     if how == "fsync":
                         nth = os.open("/proc/thread-self/fail-nth", os.O_RDWR)
                         os.write(nth, b"1")
@@ -163,6 +167,10 @@ for feat in "no-holes", "^no-holes":
                             fcntl.ioctl(fd, 0x40809440, arg)
                         except OSError as e:
                             kind += f", encoded write errno {e.errno}"
+                    elif how == "punch":    # PUNCH_HOLE | KEEP_SIZE
+                        off, length = ctypes.c_long(24576), ctypes.c_long(OLD - 24576)
+                        punched = libc.fallocate(fd, 3, off, length) == 0
+                        kind += "" if punched else ", punch fails"
                     if how not in ("fsync", "rename"):
                         os.sync()
                     sh(f"cp --sparse=always {img} {img}.crash")
@@ -177,6 +185,8 @@ for feat in "no-holes", "^no-holes":
                         kind += ", BAD fsync worked but the size is not there"
                     os.ftruncate(fd, OLD)
                     want = data[:size] + bytes(OLD - size)
+                    if punched:
+                        want = want[:24576] + bytes(OLD - 24576)
                 elif how == "send":
                     sh(f"btrfs property set -ts {sub} ro true")
                     rc = sh(f"btrfs send -f {img}.send {sub}").returncode
@@ -191,7 +201,18 @@ for feat in "no-holes", "^no-holes":
                     name = f"{sub}/f"
                     fd = os.open(name, os.O_RDONLY)
                     want = data[:os.fstat(fd).st_size]
-                elif size == NEW and how in ("extend", "fresh"):
+                elif size == NEW and how in ("extend", "fresh", "freeze"):
+                    if how == "freeze":
+                        if sh(f"fsfreeze -f {m}").returncode:
+                            sys.exit("BAD L cannot freeze btrfs")
+                        t = threading.Thread(target=os.close, args=(fd,))
+                        t.start()
+                        t.join(3)
+                        if t.is_alive():
+                            kind += ", BAD close waits for the thaw"
+                        sh(f"fsfreeze -u {m}")
+                        t.join()
+                        fd = os.open(f"{m}/f", os.O_RDWR)
                     os.ftruncate(fd, OLD)
                     want = data[:NEW] + bytes(OLD - NEW)
                 elif size == NEW and how == "falloc":
