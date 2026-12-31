@@ -6,10 +6,12 @@
 # allocates fewer, and the file can be made compressed after that.  A write
 # that does not go past the allocated size does not extend it, but it replaces
 # the runs of the whole block, also past the last allocated cluster.
-# For each of $CLUSTERS up to 4096, 1, 8 and 15 allocated clusters, and data
-# that compresses and that does not: write, fsync(), write again, compare the
-# data after a remount, unlink; then ntfsck -n and a dmesg check.  Refusing to
-# make such a file compressed is fine.
+# For each of $CLUSTERS up to 4096, 1, 8 and 15 allocated clusters, one more
+# case with only the second cluster allocated (the block then starts with
+# a hole, and reading it does not fail), and data that compresses and that
+# does not: write, fsync(), write again, compare the data after a remount,
+# unlink; then ntfsck -n and a dmesg check.  Refusing to make such a file
+# compressed is fine.
 #
 # Example:
 #   CLUSTERS=4096 tests/run_guest_script.sh BUILD WORK tests/ntfs_compressed_short_alloc.sh
@@ -38,9 +40,9 @@ text = (b"compressible text " * (2 * cb // 18 + 1))[:2 * cb]
 
 
 bad = refused = 0
-for n in 1, 8, 15:
+for first, n in (0, 1), (0, 8), (0, 15), (1, 1):
     for kind, data in ("text", text), ("noise", noise):
-        name = f"{n}-{kind}"
+        name = f"{first}+{n}-{kind}"
         path = os.path.join(mnt, name)
         if phase == "check":
             with open(path, "rb") as f:
@@ -53,9 +55,10 @@ for n in 1, 8, 15:
             continue
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
         step = "setup"
+        end = (first + n) * cs
         want = bytearray()
         try:
-            if libc.fallocate(fd, 1, 0, n * cs):	# KEEP_SIZE
+            if libc.fallocate(fd, 1, first * cs, n * cs):	# KEEP_SIZE
                 raise OSError(ctypes.get_errno(), "fallocate failed")
             try:
                 os.setxattr(fd, "system.ntfs_attrib", struct.pack("<I", 0x800))
@@ -63,7 +66,7 @@ for n in 1, 8, 15:
                 if e.errno != errno.EOPNOTSUPP:
                     raise
                 refused += 1	# fine: the file stays uncompressed
-            for step, ofs, length in (("first write", 0, n * cs), ("second write", cs // 2, n * cs - cs // 2),
+            for step, ofs, length in (("first write", 0, end), ("second write", cs // 2, end - cs // 2),
                                       ("next block", cb, cs)):
                 if os.pwrite(fd, data[ofs:ofs + length], ofs) != length:
                     print(f"FAIL: {name}: {step} was short")
@@ -77,7 +80,7 @@ for n in 1, 8, 15:
         open(f"/mnt/want-{name}", "wb").write(want)
         os.close(fd)
 if phase == "write":
-    print(f"{refused} of 6 files could not be made compressed")
+    print(f"{refused} of 8 files could not be made compressed")
 sys.exit(1 if bad else 0)
 PY
 	python3 /mnt/short.py "$M" "$cs" write; rc=$?
