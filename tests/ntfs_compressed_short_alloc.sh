@@ -41,7 +41,9 @@ text = (b"compressible text " * (2 * cb // 18 + 1))[:2 * cb]
 
 bad = refused = 0
 for first, n in (0, 1), (0, 8), (0, 15), (1, 1):
-    for kind, data in ("text", text), ("noise", noise):
+    for kind, data in ("text", text), ("noise", noise), ("once", noise):
+        if kind == "once" and not first:
+            continue	# one write is enough only after a hole
         name = f"{first}+{n}-{kind}"
         path = os.path.join(mnt, name)
         if phase == "check":
@@ -68,6 +70,8 @@ for first, n in (0, 1), (0, 8), (0, 15), (1, 1):
                 refused += 1	# fine: the file stays uncompressed
             for step, ofs, length in (("first write", 0, end), ("second write", cs // 2, end - cs // 2),
                                       ("next block", cb, cs)):
+                if kind == "once" and step != "first write":
+                    break
                 if os.pwrite(fd, data[ofs:ofs + length], ofs) != length:
                     print(f"FAIL: {name}: {step} was short")
                     bad += 1
@@ -80,7 +84,7 @@ for first, n in (0, 1), (0, 8), (0, 15), (1, 1):
         open(f"/mnt/want-{name}", "wb").write(want)
         os.close(fd)
 if phase == "write":
-    print(f"{refused} of 8 files could not be made compressed")
+    print(f"{refused} of 9 files could not be made compressed")
 sys.exit(1 if bad else 0)
 PY
 	python3 /mnt/short.py "$M" "$cs" write; rc=$?
@@ -88,7 +92,7 @@ PY
 	run_ntfsck $IMG "short-alloc-c$cs"
 	mount -i -t ntfs -o loop $IMG "$M" || { fail "$tag remount"; continue; }
 	python3 /mnt/short.py "$M" "$cs" check; rc2=$?
-	rm -f "$M"/*-text "$M"/*-noise || rc2=1
+	rm -f "$M"/*-text "$M"/*-noise "$M"/*-once || rc2=1
 	umount "$M"
 	run_ntfsck $IMG "short-alloc-unlinked-c$cs"
 	if [ $rc = 0 ] && [ $rc2 = 0 ]; then echo "PASS: $tag"; else fail "$tag"; fi
