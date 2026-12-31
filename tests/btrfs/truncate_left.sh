@@ -24,8 +24,9 @@
 #            device taken then: if fsync works, the new size must be there (this
 #            one truncates to 16384 bytes),
 #   rename   rename the file, fsync another one and use a copy of the device
-#            taken then (also once after a truncate that works, where every
-#            kernel so far can bring back old data: reported as KNOWN),
+#            taken then (also after a truncate that works, or that drops all
+#            extents and fails after that, where every kernel so far can bring
+#            back old data: reported as KNOWN),
 #   encoded  put 1000 bytes at the start with BTRFS_IOC_ENCODED_WRITE and go on
 #            like crash (this one truncates to 1000 bytes),
 #   punch    punch a hole from 24 KiB to 64 KiB with the file still open and go on
@@ -137,6 +138,9 @@ for feat in "no-holes", "^no-holes":
             else:
                 size = os.stat(f"{sub}/f").st_size
                 kind = f"errno {err}, size {size}" if err else "KNOWN truncate worked"
+                if how == "rename" and err and os.stat(f"{sub}/f").st_blocks * 512 <= -(-NEW // 4096) * 4096:
+                    # no extents left: writing the inode failed after the truncate
+                    kind = f"KNOWN truncate worked, then errno {err}"
                 want = data[:size]
                 name = f"{m}/f"
                 if how in ("crash", "crash0", "fsync", "rename", "encoded", "punch"):
